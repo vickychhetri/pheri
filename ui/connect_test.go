@@ -209,3 +209,25 @@ func TestCloseActiveTunnel_NilSafeAndResetsNetwork(t *testing.T) {
 		t.Errorf("expected reset to tcp/nil, got %q/%v", ActiveNetwork, ActiveTunnel)
 	}
 }
+
+func TestSSHToggle_UserToggleKeepsTypedValues(t *testing.T) {
+	app := tview.NewApplication()
+	form := findConnectionForm(t, app)
+	cb := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox)
+
+	// Simulates the user ticking the box: tview fires the changed callback from SetChecked.
+	cb.SetChecked(true)
+	if !sshFieldsVisible(form) {
+		t.Fatal("expected SSH fields after ticking the checkbox")
+	}
+	form.GetFormItem(formIdxSSHHost).(*tview.InputField).SetText("bastion.example.com")
+
+	cb.SetChecked(false)
+	if sshFieldsVisible(form) {
+		t.Fatal("expected SSH fields hidden after unticking")
+	}
+	cb.SetChecked(true)
+	if got := formText(form, formIdxSSHHost); got != "bastion.example.com" {
+		t.Errorf("expected typed SSH host to survive toggle, got %q", got)
+	}
+}

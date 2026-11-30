@@ -112,10 +112,17 @@ func readSSHValues(form *tview.Form) sshFormValues {
 	}
 }
 
+// syncingSSHToggle is true while setSSHFieldsVisible updates the checkbox programmatically.
+// tview's Checkbox.SetChecked fires the changed callback, so the callback must ignore
+// those calls to avoid infinite recursion and to keep it from overwriting cached values.
+var syncingSSHToggle bool
+
 // setSSHFieldsVisible adds or removes the SSH input fields and syncs the toggle checkbox.
 func setSSHFieldsVisible(form *tview.Form, visible bool, vals sshFormValues) {
-	if cb, ok := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox); ok {
+	if cb, ok := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox); ok && cb.IsChecked() != visible {
+		syncingSSHToggle = true
 		cb.SetChecked(visible)
+		syncingSSHToggle = false
 	}
 	for form.GetFormItemCount() > formIdxSSHHost {
 		form.RemoveFormItem(formIdxSSHHost)
@@ -279,6 +286,9 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	var sshCache sshFormValues
 	var onSSHToggled func(checked bool) // set once the status line exists
 	form.AddCheckbox(sshToggleLabel, false, func(checked bool) {
+		if syncingSSHToggle {
+			return // programmatic update from setSSHFieldsVisible
+		}
 		if !checked && sshFieldsVisible(form) {
 			sshCache = readSSHValues(form)
 		}

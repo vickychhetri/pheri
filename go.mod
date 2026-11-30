@@ -1,8 +1,11 @@
 module mysql-tui
 
-go 1.24.0
+go 1.26.0
 
-require modernc.org/sqlite v1.37.0
+require (
+	golang.org/x/crypto v0.59.0
+	modernc.org/sqlite v1.37.0
+)
 
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
@@ -20,9 +23,9 @@ require (
 	github.com/rivo/tview v0.0.0-20250330220935-949945f8d922
 	github.com/rivo/uniseg v0.4.7 // indirect
 	golang.org/x/exp v0.0.0-20250305212735-054e65f0b394 // indirect
-	golang.org/x/sys v0.31.0 // indirect
-	golang.org/x/term v0.17.0 // indirect
-	golang.org/x/text v0.14.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/term v0.48.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	modernc.org/libc v1.62.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.9.1 // indirect
