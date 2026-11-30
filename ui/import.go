@@ -45,8 +45,7 @@ func importAllObjects(progressChan chan string, dbName string) {
 	util.SaveLog("=== IMPORT STARTED ===")
 	util.SaveLog(fmt.Sprintf("Importing database: %s", dbName))
 
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=false&multiStatements=true&maxAllowedPacket=1073741824",
-		User, Pass, Host, Port, dbName)
+	dsn := activeDSN(dbName, "charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=false&multiStatements=true&maxAllowedPacket=1073741824")
 
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {

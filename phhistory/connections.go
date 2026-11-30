@@ -48,6 +48,30 @@ type ConnectionProfile struct {
 	Environment string    `json:"environment"` // "DEV", "STAGING", "PROD"
 	ReadOnly    bool      `json:"read_only"`
 	LastUsed    time.Time `json:"last_used"`
+
+	// SSH bastion tunnel settings (PHERI-20). All omitempty so legacy files remain valid.
+	SSHEnabled       bool   `json:"ssh_enabled,omitempty"`
+	SSHHost          string `json:"ssh_host,omitempty"`
+	SSHPort          string `json:"ssh_port,omitempty"`
+	SSHUser          string `json:"ssh_user,omitempty"`
+	SSHPass          string `json:"ssh_pass,omitempty"`
+	SSHKeyPath       string `json:"ssh_key_path,omitempty"`
+	SSHKeyPassphrase string `json:"ssh_key_passphrase,omitempty"`
+}
+
+// secretFields returns pointers to every credential field that must be encrypted at rest.
+func (p *ConnectionProfile) secretFields() []*string {
+	return []*string{&p.Pass, &p.SSHPass, &p.SSHKeyPassphrase}
+}
+
+// ProfileID returns the stable identifier for a profile: user@host:port, suffixed with the
+// bastion when SSH tunneling is enabled so the same DB via different bastions doesn't collide.
+func ProfileID(p ConnectionProfile) string {
+	id := fmt.Sprintf("%s@%s:%s", p.User, p.Host, p.Port)
+	if p.SSHEnabled && p.SSHHost != "" {
+		id += fmt.Sprintf(" via %s@%s", p.SSHUser, p.SSHHost)
+	}
+	return id
 }
 
 func getConnectionsFilePath() string {
@@ -224,10 +248,11 @@ func writeProfilesToDisk(filePath string, profiles []ConnectionProfile) error {
 	copy(diskProfiles, profiles)
 
 	for i := range diskProfiles {
-		if diskProfiles[i].Pass != "" && !strings.HasPrefix(diskProfiles[i].Pass, EncryptionPrefix) {
-			encPass, err := EncryptPassword(diskProfiles[i].Pass)
-			if err == nil {
-				diskProfiles[i].Pass = encPass
+		for _, field := range diskProfiles[i].secretFields() {
+			if *field != "" && !strings.HasPrefix(*field, EncryptionPrefix) {
+				if enc, err := EncryptPassword(*field); err == nil {
+					*field = enc
+				}
 			}
 		}
 	}
@@ -264,17 +289,20 @@ func LoadSavedConnections() ([]ConnectionProfile, error) {
 		if profiles[i].Environment == "" {
 			profiles[i].Environment = "DEV"
 		}
-		rawPass := profiles[i].Pass
-		if rawPass != "" {
-			if !strings.HasPrefix(rawPass, EncryptionPrefix) {
+		for _, field := range profiles[i].secretFields() {
+			raw := *field
+			if raw == "" {
+				continue
+			}
+			if !strings.HasPrefix(raw, EncryptionPrefix) {
 				needsMigration = true
 			}
-			decryptedPass, decErr := DecryptPassword(rawPass)
+			decrypted, decErr := DecryptPassword(raw)
 			if decErr != nil {
 				// Failed to decrypt (e.g. key mismatch or corruption), blank out
-				profiles[i].Pass = ""
+				*field = ""
 			} else {
-				profiles[i].Pass = decryptedPass
+				*field = decrypted
 			}
 		}
 	}
@@ -293,48 +321,48 @@ func SaveConnectionProfile(host, port, user, pass, env string, readOnly bool) er
 
 // SaveNamedConnectionProfile adds or updates a profile with an optional custom display name.
 func SaveNamedConnectionProfile(customName, host, port, user, pass, env string, readOnly bool) error {
-	if env == "" {
-		env = "DEV"
+	return SaveProfile(ConnectionProfile{
+		Name:        customName,
+		Host:        host,
+		Port:        port,
+		User:        user,
+		Pass:        pass,
+		Environment: env,
+		ReadOnly:    readOnly,
+	})
+}
+
+// SaveProfile adds or updates a full profile (including SSH tunnel settings), matching an
+// existing entry by ID or by custom display name. ID and LastUsed are computed here.
+func SaveProfile(p ConnectionProfile) error {
+	if p.Environment == "" {
+		p.Environment = "DEV"
+	}
+	if !p.SSHEnabled {
+		p.SSHHost, p.SSHPort, p.SSHUser, p.SSHPass, p.SSHKeyPath, p.SSHKeyPassphrase = "", "", "", "", "", ""
 	}
 
 	profiles, _ := LoadSavedConnections()
 
-	id := fmt.Sprintf("%s@%s:%s", user, host, port)
-	name := strings.TrimSpace(customName)
-	if name == "" {
-		name = fmt.Sprintf("%s@%s:%s", user, host, port)
+	customName := strings.TrimSpace(p.Name)
+	p.ID = ProfileID(p)
+	p.Name = customName
+	if p.Name == "" {
+		p.Name = p.ID
 	}
+	p.LastUsed = time.Now()
 
 	updated := false
-	for i, p := range profiles {
-		if p.ID == id || (customName != "" && p.Name == customName) {
-			profiles[i].ID = id
-			profiles[i].Name = name
-			profiles[i].Host = host
-			profiles[i].Port = port
-			profiles[i].User = user
-			profiles[i].Pass = pass
-			profiles[i].Environment = env
-			profiles[i].ReadOnly = readOnly
-			profiles[i].LastUsed = time.Now()
+	for i, existing := range profiles {
+		if existing.ID == p.ID || (customName != "" && existing.Name == customName) {
+			profiles[i] = p
 			updated = true
 			break
 		}
 	}
 
 	if !updated {
-		newProf := ConnectionProfile{
-			ID:          id,
-			Name:        name,
-			Host:        host,
-			Port:        port,
-			User:        user,
-			Pass:        pass,
-			Environment: env,
-			ReadOnly:    readOnly,
-			LastUsed:    time.Now(),
-		}
-		profiles = append([]ConnectionProfile{newProf}, profiles...)
+		profiles = append([]ConnectionProfile{p}, profiles...)
 	}
 
 	filePath := getConnectionsFilePath()

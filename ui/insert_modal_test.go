@@ -77,11 +77,11 @@ func TestBuildParameterizedInsertQuery(t *testing.T) {
 	}
 
 	values := map[string]InsertFieldValue{
-		"id":       {Text: ""},                  // omitted -> auto_increment
-		"username": {Text: "alice"},             // provided literal
-		"bio":      {IsNull: true},              // explicit SQL NULL
-		"nickname": {ExplicitEmpty: true},       // explicit empty string ""
-		"status":   {Text: ""},                  // omitted -> DEFAULT 'active'
+		"id":       {Text: ""},            // omitted -> auto_increment
+		"username": {Text: "alice"},       // provided literal
+		"bio":      {IsNull: true},        // explicit SQL NULL
+		"nickname": {ExplicitEmpty: true}, // explicit empty string ""
+		"status":   {Text: ""},            // omitted -> DEFAULT 'active'
 	}
 
 	query, args, preview, err := BuildParameterizedInsertQuery("appdb", "users", cols, values)

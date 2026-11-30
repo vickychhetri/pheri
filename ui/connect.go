@@ -7,6 +7,7 @@ import (
 	"log"
 	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
+	"net"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -18,7 +19,205 @@ var User, Pass, Host, Port string
 var ActiveEnv string = "DEV"
 var ActiveReadOnly bool = false
 
+// ActiveNetwork is the MySQL driver network for the current session: "tcp", or the
+// registered SSH tunnel network name when connected through a bastion (PHERI-20).
+var ActiveNetwork string = "tcp"
+
+// ActiveTunnel is the SSH bastion tunnel backing the current session, if any.
+var ActiveTunnel *dbs.SSHTunnel
+
+// activeLoginForm is the connection details form currently shown on the login screen.
+var activeLoginForm *tview.Form
+
+// CloseActiveTunnel tears down the current SSH tunnel (if any) and resets the network to tcp.
+// Call only after the session's *sql.DB pools have been closed.
+func CloseActiveTunnel() {
+	if ActiveTunnel != nil {
+		_ = ActiveTunnel.Close()
+		ActiveTunnel = nil
+	}
+	ActiveNetwork = "tcp"
+}
+
+// activeDSN builds a DSN for the current session credentials, routed over ActiveNetwork so
+// secondary pools (export/import) also travel through the SSH tunnel when one is active.
+func activeDSN(dbName, params string) string {
+	network := ActiveNetwork
+	if network == "" {
+		network = "tcp"
+	}
+	dsn := fmt.Sprintf("%s:%s@%s(%s)/%s", User, Pass, network, net.JoinHostPort(Host, Port), dbName)
+	if params != "" {
+		dsn += "?" + params
+	}
+	return dsn
+}
+
+// Connection form item layout. Items 0-7 are fixed; SSH inputs (9-14) are appended only
+// while the "Use SSH Tunnel" checkbox (8) is ticked.
+const (
+	formIdxName = iota
+	formIdxHost
+	formIdxPort
+	formIdxUser
+	formIdxPass
+	formIdxEnv
+	formIdxReadOnly
+	formIdxRemember
+	formIdxSSHToggle
+	formIdxSSHHost
+	formIdxSSHPort
+	formIdxSSHUser
+	formIdxSSHPass
+	formIdxSSHKeyPath
+	formIdxSSHKeyPassphrase
+)
+
+const sshToggleLabel = "Use SSH Tunnel (Bastion)"
+
+// sshFormValues holds the SSH inputs so they survive the fields being hidden and shown again.
+type sshFormValues struct {
+	Host, Port, User, Pass, KeyPath, KeyPassphrase string
+}
+
+// connectionFormData is a snapshot of every field on the connection form.
+type connectionFormData struct {
+	Name, Host, Port, User, Pass, Env string
+	ReadOnly, Remember, SSHEnabled    bool
+	SSH                               sshFormValues
+}
+
+func sshFieldsVisible(form *tview.Form) bool {
+	return form.GetFormItemCount() > formIdxSSHHost
+}
+
+func formText(form *tview.Form, idx int) string {
+	if idx >= form.GetFormItemCount() {
+		return ""
+	}
+	if f, ok := form.GetFormItem(idx).(*tview.InputField); ok {
+		return f.GetText()
+	}
+	return ""
+}
+
+func readSSHValues(form *tview.Form) sshFormValues {
+	return sshFormValues{
+		Host:          formText(form, formIdxSSHHost),
+		Port:          formText(form, formIdxSSHPort),
+		User:          formText(form, formIdxSSHUser),
+		Pass:          formText(form, formIdxSSHPass),
+		KeyPath:       formText(form, formIdxSSHKeyPath),
+		KeyPassphrase: formText(form, formIdxSSHKeyPassphrase),
+	}
+}
+
+// setSSHFieldsVisible adds or removes the SSH input fields and syncs the toggle checkbox.
+func setSSHFieldsVisible(form *tview.Form, visible bool, vals sshFormValues) {
+	if cb, ok := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox); ok {
+		cb.SetChecked(visible)
+	}
+	for form.GetFormItemCount() > formIdxSSHHost {
+		form.RemoveFormItem(formIdxSSHHost)
+	}
+	if !visible {
+		return
+	}
+	if vals.Port == "" {
+		vals.Port = dbs.DefaultSSHPort
+	}
+	keyField := tview.NewInputField().
+		SetLabel("SSH Key File").
+		SetText(vals.KeyPath).
+		SetFieldWidth(30).
+		SetPlaceholder("~/.ssh/id_ed25519")
+	form.
+		AddInputField("SSH Host", vals.Host, 30, nil, nil).
+		AddInputField("SSH Port", vals.Port, 8, nil, nil).
+		AddInputField("SSH User", vals.User, 30, nil, nil).
+		AddPasswordField("SSH Password", vals.Pass, 30, '*', nil).
+		AddFormItem(keyField).
+		AddPasswordField("Key Passphrase", vals.KeyPassphrase, 30, '*', nil)
+}
+
+func readConnectionForm(form *tview.Form) connectionFormData {
+	d := connectionFormData{
+		Name: formText(form, formIdxName),
+		Host: formText(form, formIdxHost),
+		Port: formText(form, formIdxPort),
+		User: formText(form, formIdxUser),
+		Pass: formText(form, formIdxPass),
+		Env:  "DEV",
+	}
+	_, envOpt := form.GetFormItem(formIdxEnv).(*tview.DropDown).GetCurrentOption()
+	if strings.Contains(envOpt, "PROD") {
+		d.Env = "PROD"
+	} else if strings.Contains(envOpt, "STAGING") {
+		d.Env = "STAGING"
+	}
+	d.ReadOnly = form.GetFormItem(formIdxReadOnly).(*tview.Checkbox).IsChecked()
+	d.Remember = form.GetFormItem(formIdxRemember).(*tview.Checkbox).IsChecked()
+	if form.GetFormItemCount() > formIdxSSHToggle {
+		d.SSHEnabled = form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox).IsChecked()
+	}
+	if d.SSHEnabled {
+		d.SSH = readSSHValues(form)
+	}
+	return d
+}
+
+// connectConfig converts the form snapshot into a dbs.ConnectConfig (with SSH if enabled).
+func (d connectionFormData) connectConfig() dbs.ConnectConfig {
+	cfg := dbs.DefaultConnectConfig(d.User, d.Pass, d.Host, d.Port)
+	if d.SSHEnabled {
+		cfg.SSH = &dbs.SSHConfig{
+			Enabled:       true,
+			Host:          strings.TrimSpace(d.SSH.Host),
+			Port:          strings.TrimSpace(d.SSH.Port),
+			User:          strings.TrimSpace(d.SSH.User),
+			Password:      d.SSH.Pass,
+			KeyPath:       strings.TrimSpace(d.SSH.KeyPath),
+			KeyPassphrase: d.SSH.KeyPassphrase,
+		}
+	}
+	return cfg
+}
+
+// profile converts the form snapshot into a savable connection profile.
+func (d connectionFormData) profile() phhistory.ConnectionProfile {
+	p := phhistory.ConnectionProfile{
+		Name:        d.Name,
+		Host:        d.Host,
+		Port:        d.Port,
+		User:        d.User,
+		Pass:        d.Pass,
+		Environment: d.Env,
+		ReadOnly:    d.ReadOnly,
+		SSHEnabled:  d.SSHEnabled,
+	}
+	if d.SSHEnabled {
+		p.SSHHost = strings.TrimSpace(d.SSH.Host)
+		p.SSHPort = strings.TrimSpace(d.SSH.Port)
+		p.SSHUser = strings.TrimSpace(d.SSH.User)
+		p.SSHPass = d.SSH.Pass
+		p.SSHKeyPath = strings.TrimSpace(d.SSH.KeyPath)
+		p.SSHKeyPassphrase = d.SSH.KeyPassphrase
+	}
+	return p
+}
+
+// target describes where the connection goes, for status messages.
+func (d connectionFormData) target() string {
+	t := fmt.Sprintf("%s@%s:%s", d.User, d.Host, d.Port)
+	if d.SSHEnabled {
+		t += fmt.Sprintf(" via SSH %s@%s", strings.TrimSpace(d.SSH.User), strings.TrimSpace(d.SSH.Host))
+	}
+	return t
+}
+
 func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portArg string) {
+	// Returning to the login screen ends any tunnelled session.
+	CloseActiveTunnel()
 	ActiveScreen = "login"
 	ActiveLoginDB = nil
 	ActiveEnv = "DEV"
@@ -76,6 +275,20 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		AddDropDown("Environment Tag", []string{"DEV (Development)", "STAGING (Test/Staging)", "PROD (Production)"}, 0, nil).
 		AddCheckbox("Read-Only Mode (Block Write Queries)", false, nil).
 		AddCheckbox("Save Credentials (AES-256-GCM)", true, nil)
+	// SSH values are cached here so unticking and re-ticking the toggle doesn't lose them.
+	var sshCache sshFormValues
+	var onSSHToggled func(checked bool) // set once the status line exists
+	form.AddCheckbox(sshToggleLabel, false, func(checked bool) {
+		if !checked && sshFieldsVisible(form) {
+			sshCache = readSSHValues(form)
+		}
+		setSSHFieldsVisible(form, checked, sshCache)
+		if onSSHToggled != nil {
+			onSSHToggled(checked)
+		}
+	})
+
+	activeLoginForm = form
 
 	// 4. Live Feedback / Test Status Box
 	testStatusView := tview.NewTextView().
@@ -83,6 +296,14 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		SetTextAlign(tview.AlignCenter)
 	testStatusView.SetBackgroundColor(CurrentTheme.HeaderBg)
 	testStatusView.SetText(FormatThemeMarkup(" [gray]Ready. Select a profile or enter connection credentials.[-]"))
+
+	onSSHToggled = func(checked bool) {
+		if checked {
+			testStatusView.SetText(FormatThemeMarkup(" [aqua::b]SSH Tunnel ON:[-::-] [white]Host/Port above = the database. Fill the gateway (bastion) login below. Press [yellow]F1[white] for a step-by-step guide.[-]"))
+		} else {
+			testStatusView.SetText(FormatThemeMarkup(" [gray]SSH Tunnel OFF: connecting to the database directly.[-]"))
+		}
+	}
 
 	var profiles []phhistory.ConnectionProfile
 	var mainLayout *tview.Flex
@@ -105,6 +326,11 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		}
 		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(envIdx)
 		form.GetFormItem(6).(*tview.Checkbox).SetChecked(p.ReadOnly)
+		sshCache = sshFormValues{
+			Host: p.SSHHost, Port: p.SSHPort, User: p.SSHUser,
+			Pass: p.SSHPass, KeyPath: p.SSHKeyPath, KeyPassphrase: p.SSHKeyPassphrase,
+		}
+		setSSHFieldsVisible(form, p.SSHEnabled, sshCache)
 		testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [gray]Loaded profile '%s'. Press [aqua]Connect[gray] or [yellow]Test Connection[gray].[-]", p.Name)))
 	}
 
@@ -116,6 +342,8 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		form.GetFormItem(4).(*tview.InputField).SetText("")
 		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(0)
 		form.GetFormItem(6).(*tview.Checkbox).SetChecked(false)
+		sshCache = sshFormValues{}
+		setSSHFieldsVisible(form, false, sshCache)
 		testStatusView.SetText(FormatThemeMarkup(" [gray]Configuring new connection. Enter credentials and connect.[-]"))
 	}
 
@@ -147,8 +375,11 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 			if displayName == "" {
 				displayName = fmt.Sprintf("%s@%s:%s", pCopy.User, pCopy.Host, pCopy.Port)
 				subText = fmt.Sprintf("    Port: %s │ User: %s", pCopy.Port, pCopy.User)
-			} else if displayName == fmt.Sprintf("%s@%s:%s", pCopy.User, pCopy.Host, pCopy.Port) {
+			} else if displayName == fmt.Sprintf("%s@%s:%s", pCopy.User, pCopy.Host, pCopy.Port) || displayName == pCopy.ID {
 				subText = fmt.Sprintf("    Port: %s │ User: %s", pCopy.Port, pCopy.User)
+			}
+			if pCopy.SSHEnabled {
+				subText += fmt.Sprintf(" │ ⇄ via %s@%s", pCopy.SSHUser, pCopy.SSHHost)
 			}
 
 			mainText := fmt.Sprintf("  %s %s", envBadge, displayName)
@@ -177,24 +408,11 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	})
 
 	connectAction = func() {
-		profileName := form.GetFormItem(0).(*tview.InputField).GetText()
-		host = form.GetFormItem(1).(*tview.InputField).GetText()
-		port = form.GetFormItem(2).(*tview.InputField).GetText()
-		user = form.GetFormItem(3).(*tview.InputField).GetText()
-		pass = form.GetFormItem(4).(*tview.InputField).GetText()
-		_, envOpt := form.GetFormItem(5).(*tview.DropDown).GetCurrentOption()
-		readOnly := form.GetFormItem(6).(*tview.Checkbox).IsChecked()
-		remember := form.GetFormItem(7).(*tview.Checkbox).IsChecked()
+		data := readConnectionForm(form)
+		host, port, user, pass = data.Host, data.Port, data.User, data.Pass
 
-		envTag := "DEV"
-		if strings.Contains(envOpt, "PROD") {
-			envTag = "PROD"
-		} else if strings.Contains(envOpt, "STAGING") {
-			envTag = "STAGING"
-		}
-
-		ActiveEnv = envTag
-		ActiveReadOnly = readOnly
+		ActiveEnv = data.Env
+		ActiveReadOnly = data.ReadOnly
 
 		User = user
 		Pass = pass
@@ -205,60 +423,74 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		phhistory.SetHost(host)
 		phhistory.SetPort(port)
 
-		testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [yellow::b]Connecting to %s@%s:%s...[-::-]", user, host, port)))
+		if data.SSHEnabled {
+			testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [yellow::b]Opening SSH tunnel and connecting to %s...[-::-]", tview.Escape(data.target()))))
+		} else {
+			testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [yellow::b]Connecting to %s...[-::-]", tview.Escape(data.target()))))
+		}
 
+		cfg := data.connectConfig()
 		go func() {
-			conn, err := dbs.Connect(user, pass, host, port)
-			if app != nil {
-				app.QueueUpdateDraw(func() {
-					if err != nil {
-						errInfo := dbs.CategorizeConnectionError(err)
-						errBody := fmt.Sprintf("[red::b]Connection Failed: %s[::-]\n\n[white]%s\n\n[yellow]Suggestion:[::-] %s",
-							errInfo.Title,
-							errInfo.Message,
-							errInfo.Hint,
-						)
-						if errInfo.RawErr != nil {
-							errBody += fmt.Sprintf("\n\n[gray::d]Details: %s[::-]", errInfo.RawErr.Error())
-						}
-						testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [red::b]Connection Failed: %s[::-] [white]%s[-]", errInfo.Title, errInfo.Message)))
-
-						modal := tview.NewModal().
-							SetText(errBody).
-							AddButtons([]string{"Try Again"}).
-							SetBackgroundColor(tcell.ColorDarkBlue).
-							SetButtonBackgroundColor(tcell.ColorDarkCyan).
-							SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-								if mainLayout != nil {
-									app.SetRoot(mainLayout, true).SetFocus(form)
-								} else {
-									app.SetRoot(form, true)
-								}
-							})
-						app.SetRoot(modal, true)
-						return
-					}
-
-					if remember {
-						_ = phhistory.SaveNamedConnectionProfile(profileName, host, port, user, pass, envTag, readOnly)
-					}
-
-					ShowDatabaseList(app, conn)
-				})
+			conn, tunnel, err := dbs.ConnectWithTunnel(cfg)
+			if app == nil {
+				// No UI to hand the session to; release resources.
+				if conn != nil {
+					_ = conn.Close()
+				}
+				_ = tunnel.Close()
+				return
 			}
+			app.QueueUpdateDraw(func() {
+				if err != nil {
+					errInfo := dbs.CategorizeConnectionError(err)
+					errBody := fmt.Sprintf("[red::b]Connection Failed: %s[::-]\n\n[white]%s\n\n[yellow]Suggestion:[::-] %s",
+						errInfo.Title,
+						errInfo.Message,
+						errInfo.Hint,
+					)
+					if errInfo.RawErr != nil {
+						errBody += fmt.Sprintf("\n\n[gray::d]Details: %s[::-]", errInfo.RawErr.Error())
+					}
+					testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [red::b]Connection Failed: %s[::-] [white]%s[-]", errInfo.Title, errInfo.Message)))
+
+					modal := tview.NewModal().
+						SetText(errBody).
+						AddButtons([]string{"Try Again"}).
+						SetBackgroundColor(tcell.ColorDarkBlue).
+						SetButtonBackgroundColor(tcell.ColorDarkCyan).
+						SetDoneFunc(func(buttonIndex int, buttonLabel string) {
+							if mainLayout != nil {
+								app.SetRoot(mainLayout, true).SetFocus(form)
+							} else {
+								app.SetRoot(form, true)
+							}
+						})
+					app.SetRoot(modal, true)
+					return
+				}
+
+				if data.Remember {
+					_ = phhistory.SaveProfile(data.profile())
+				}
+
+				CloseActiveTunnel()
+				ActiveTunnel = tunnel
+				if tunnel != nil {
+					ActiveNetwork = tunnel.Network()
+				}
+
+				ShowDatabaseList(app, conn)
+			})
 		}()
 	}
 
 	testConnectionAction = func() {
-		h := form.GetFormItem(1).(*tview.InputField).GetText()
-		p := form.GetFormItem(2).(*tview.InputField).GetText()
-		u := form.GetFormItem(3).(*tview.InputField).GetText()
-		pw := form.GetFormItem(4).(*tview.InputField).GetText()
+		data := readConnectionForm(form)
+		testStatusView.SetText(fmt.Sprintf(" [yellow::b]Testing connection to %s...[-::-]", tview.Escape(data.target())))
 
-		testStatusView.SetText(fmt.Sprintf(" [yellow::b]Testing connection to %s:%s...[-::-]", h, p))
-
+		cfg := data.connectConfig()
 		go func() {
-			latency, version, err := dbs.TestConnection(u, pw, h, p)
+			latency, version, err := dbs.TestConnectionWithConfig(cfg)
 			if app != nil {
 				app.QueueUpdateDraw(func() {
 					if err != nil {
@@ -281,26 +513,17 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	}
 
 	saveProfileAction := func() {
-		name := form.GetFormItem(0).(*tview.InputField).GetText()
-		h := form.GetFormItem(1).(*tview.InputField).GetText()
-		p := form.GetFormItem(2).(*tview.InputField).GetText()
-		u := form.GetFormItem(3).(*tview.InputField).GetText()
-		pw := form.GetFormItem(4).(*tview.InputField).GetText()
-		_, envOpt := form.GetFormItem(5).(*tview.DropDown).GetCurrentOption()
-		readOnly := form.GetFormItem(6).(*tview.Checkbox).IsChecked()
-
-		envTag := "DEV"
-		if strings.Contains(envOpt, "PROD") {
-			envTag = "PROD"
-		} else if strings.Contains(envOpt, "STAGING") {
-			envTag = "STAGING"
-		}
-
-		if err := phhistory.SaveNamedConnectionProfile(name, h, p, u, pw, envTag, readOnly); err != nil {
+		data := readConnectionForm(form)
+		prof := data.profile()
+		if err := phhistory.SaveProfile(prof); err != nil {
 			testStatusView.SetText(fmt.Sprintf(" [red::b]Error saving profile: %v[-::-]", err))
 		} else {
 			testStatusView.SetText(" [lime::b]Profile saved successfully![-::-]")
-			reloadProfiles(name)
+			target := data.Name
+			if strings.TrimSpace(target) == "" {
+				target = phhistory.ProfileID(prof)
+			}
+			reloadProfiles(target)
 		}
 	}
 
@@ -391,7 +614,14 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 
 	mainLayout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyF1 {
-			ShowComprehensiveHelpModal(app)
+			// Return to this login screen (keeping typed values and focus) when help closes.
+			prevFocus := app.GetFocus()
+			showHelpGuide(app, func() {
+				app.SetRoot(mainLayout, true)
+				if prevFocus != nil {
+					app.SetFocus(prevFocus)
+				}
+			})
 			return nil
 		}
 		if event.Key() == tcell.KeyF12 {
@@ -413,6 +643,7 @@ func attemptBackToLogin(app *tview.Application, db *sql.DB) bool {
 		if db != nil {
 			_ = db.Close()
 		}
+		CloseActiveTunnel()
 		User = ""
 		Pass = ""
 		Host = ""

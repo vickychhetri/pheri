@@ -42,6 +42,10 @@ type ConnectConfig struct {
 	ConnMaxLifetime time.Duration
 	ConnMaxIdleTime time.Duration
 	Collation       string
+	// Network overrides the driver network ("tcp" by default), e.g. an SSH tunnel network name.
+	Network string
+	// SSH, when non-nil and Enabled, routes the connection through a bastion host.
+	SSH *SSHConfig
 }
 
 // DefaultConnectConfig returns a ConnectConfig with safe default timeouts and pool settings.
@@ -68,6 +72,9 @@ func BuildDSN(cfg ConnectConfig) string {
 	mysqlCfg.User = cfg.User
 	mysqlCfg.Passwd = cfg.Pass
 	mysqlCfg.Net = "tcp"
+	if cfg.Network != "" {
+		mysqlCfg.Net = cfg.Network
+	}
 
 	host := cfg.Host
 	if host == "" {
@@ -201,13 +208,53 @@ func Connect(user, pass, host, port string) (*sql.DB, error) {
 	return ConnectWithConfig(cfg)
 }
 
+// ConnectWithTunnel opens an SSH tunnel when cfg.SSH is enabled, then connects and pings
+// through it. The returned tunnel (nil when SSH is disabled) must be closed by the caller
+// after the *sql.DB is closed. On failure any opened tunnel is closed before returning.
+func ConnectWithTunnel(cfg ConnectConfig) (*sql.DB, *SSHTunnel, error) {
+	tunnel, err := openTunnelFor(&cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := ConnectWithConfig(cfg)
+	if err != nil {
+		_ = tunnel.Close()
+		return nil, nil, err
+	}
+	return db, tunnel, nil
+}
+
+// openTunnelFor opens the configured SSH tunnel (if any) and points cfg.Network at it.
+func openTunnelFor(cfg *ConnectConfig) (*SSHTunnel, error) {
+	if cfg.SSH == nil || !cfg.SSH.Enabled {
+		return nil, nil
+	}
+	tunnel, err := OpenSSHTunnel(context.Background(), *cfg.SSH, DefaultSSHTimeout)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Network = tunnel.Network()
+	return tunnel, nil
+}
+
 // TestConnection checks connectivity, latency, and retrieves server version with a 3-second timeout.
 func TestConnection(user, pass, host, port string) (time.Duration, string, error) {
+	return TestConnectionWithConfig(DefaultConnectConfig(user, pass, host, port))
+}
+
+// TestConnectionWithConfig checks connectivity (through an SSH tunnel if configured),
+// latency, and server version. Any tunnel opened for the test is closed before returning.
+func TestConnectionWithConfig(cfg ConnectConfig) (time.Duration, string, error) {
 	start := time.Now()
-	cfg := DefaultConnectConfig(user, pass, host, port)
 	cfg.DialTimeout = 3 * time.Second
 	cfg.MaxOpenConns = 1
 	cfg.MaxIdleConns = 1
+
+	tunnel, err := openTunnelFor(&cfg)
+	if err != nil {
+		return 0, "", err
+	}
+	defer tunnel.Close()
 
 	db, err := OpenWithConfig(cfg)
 	if err != nil {
@@ -239,6 +286,7 @@ const (
 	ErrCategoryDNS          ErrorCategory = "DNS"
 	ErrCategoryDatabase     ErrorCategory = "DATABASE"
 	ErrCategoryNetworkOther ErrorCategory = "NETWORK"
+	ErrCategorySSH          ErrorCategory = "SSH"
 	ErrCategoryUnknown      ErrorCategory = "UNKNOWN"
 )
 
@@ -259,6 +307,20 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 
 	info := ConnectionErrorInfo{
 		RawErr: err,
+	}
+
+	// 0. SSH tunnel (bastion) errors take precedence
+	var tunnelErr *SSHTunnelError
+	if errors.As(err, &tunnelErr) {
+		return categorizeSSHError(tunnelErr, info)
+	}
+	// The bastion accepted our login but could not open a connection to the database host.
+	if strings.Contains(err.Error(), "ssh: rejected") {
+		info.Category = ErrCategorySSH
+		info.Title = "Database Unreachable From Bastion"
+		info.Message = "The SSH gateway is working, but it could not reach the database at the Host / IP and Port you entered."
+		info.Hint = "Check the database Host / IP and Port, and that the gateway server is allowed to reach the database (e.g. AWS security group)."
+		return info
 	}
 
 	// 1. Check for typed MySQL driver errors
@@ -345,5 +407,39 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 	info.Title = "Connection Error"
 	info.Message = err.Error()
 	info.Hint = "Verify network connectivity and database server status."
+	return info
+}
+
+// categorizeSSHError maps an SSH tunnel failure to user-facing diagnostics.
+func categorizeSSHError(tErr *SSHTunnelError, info ConnectionErrorInfo) ConnectionErrorInfo {
+	info.Category = ErrCategorySSH
+	switch tErr.Stage {
+	case SSHStageAuth:
+		info.Title = "SSH Authentication Failed"
+		info.Message = "The bastion host rejected the SSH credentials."
+		info.Hint = "Check the SSH user, password, private key file, and that the public key is in the bastion's authorized_keys."
+	case SSHStageHostKey:
+		var mismatch *HostKeyMismatchError
+		if errors.As(tErr, &mismatch) {
+			info.Title = "SSH Host Key Mismatch"
+			info.Message = fmt.Sprintf("The host key for %s has CHANGED since it was first trusted. This may indicate a man-in-the-middle attack.", mismatch.Host)
+			info.Hint = fmt.Sprintf("If the bastion was legitimately rebuilt, remove line %d of %s (or run: ssh-keygen -R <host>) and reconnect.", mismatch.Line, mismatch.KnownHostsPath)
+		} else {
+			info.Title = "SSH Host Key Error"
+			info.Message = tErr.Err.Error()
+			info.Hint = "Verify that your known_hosts file is readable and writable."
+		}
+	case SSHStageConfig:
+		info.Title = "SSH Configuration Error"
+		if strings.Contains(strings.ToLower(tErr.Err.Error()), "private key") {
+			info.Title = "SSH Key Error"
+		}
+		info.Message = tErr.Err.Error()
+		info.Hint = "Check the SSH host, user, private key path and passphrase in the connection profile."
+	default:
+		info.Title = "Bastion Unreachable"
+		info.Message = fmt.Sprintf("Could not establish an SSH session with the bastion host: %v", tErr.Err)
+		info.Hint = "Verify the SSH host and port, and that the bastion is reachable from this machine (VPN, security groups, firewall)."
+	}
 	return info
 }

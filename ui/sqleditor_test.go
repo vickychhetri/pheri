@@ -290,4 +290,3 @@ func TestSQLEditor_ExecutableTextAndStatementAtCursor(t *testing.T) {
 		t.Errorf("expected Alt+Enter to execute cursor statement, got %q", executedSQL)
 	}
 }
-

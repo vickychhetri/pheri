@@ -25,9 +25,47 @@ func GetLaymanHelpGuide() string {
 	b.WriteString("     [yellow]Tab / Right[-]      Switch focus to the Connection Details Form\n")
 	b.WriteString("   [white::b]Right Panel (Connection Details & Authentication)[-::-]\n")
 	b.WriteString("     Configure Host, Port, User, Password, Environment Tag, and Security flags.\n")
+	b.WriteString("     [yellow]Use SSH Tunnel[-]   Tick this if your database is behind a gateway server (see 1b below)\n")
 	b.WriteString("     [yellow]Test Connection[-]  Ping server, measure latency, and verify MySQL version\n")
 	b.WriteString("     [yellow]Save Profile[-]     Save credentials with custom name into encrypted storage\n")
 	b.WriteString("     [yellow]Shift+Tab[-]        Return focus to the Saved Profiles list\n\n")
+
+	b.WriteString(" [aqua::b]1b. CONNECTING THROUGH A GATEWAY SERVER (SSH TUNNEL)[-::-]\n")
+	b.WriteString("   [white]When do I need this?[-]\n")
+	b.WriteString("     Some databases (for example Amazon RDS, or a company database) are hidden inside a\n")
+	b.WriteString("     private network and cannot be reached from your computer directly. Instead you first\n")
+	b.WriteString("     log in to a [yellow]gateway server[-] (also called a [yellow]bastion[-] or [yellow]jump host[-]), and that\n")
+	b.WriteString("     server talks to the database for you. Pheri does this for you automatically.\n")
+	b.WriteString("     [gray]Your computer  ──SSH──▶  Gateway server  ──▶  Database[-]\n")
+	b.WriteString("     [gray]If someone gave you an 'ssh -L ...' command to run before connecting, this replaces it.[-]\n")
+	b.WriteString("   [white]Step by step:[-]\n")
+	b.WriteString("     [lime]1.[-] Fill [yellow]Host / IP[-], [yellow]Port[-], [yellow]User[-], [yellow]Password[-] with the DATABASE details,\n")
+	b.WriteString("        exactly as they were given to you (e.g. mydb.abc123.us-east-1.rds.amazonaws.com, 3306).\n")
+	b.WriteString("     [lime]2.[-] Move down and tick [yellow]Use SSH Tunnel (Bastion)[-] (press Space or Enter).\n")
+	b.WriteString("        Six new boxes appear below it.\n")
+	b.WriteString("     [lime]3.[-] Fill in the GATEWAY details:\n")
+	b.WriteString("        [yellow]SSH Host[-]        Gateway server address (e.g. bastion.mycompany.com or 3.120.45.10)\n")
+	b.WriteString("        [yellow]SSH Port[-]        Usually 22 - leave it as is unless told otherwise\n")
+	b.WriteString("        [yellow]SSH User[-]        Your login name on the gateway (e.g. ec2-user, ubuntu, your name)\n")
+	b.WriteString("        [yellow]SSH Password[-]    Fill this ONLY if you log in to the gateway with a password\n")
+	b.WriteString("        [yellow]SSH Key File[-]    Fill this ONLY if you were given a key file (.pem / id_rsa / id_ed25519)\n")
+	b.WriteString("                        Type the full path, e.g. C:\\Users\\me\\Downloads\\mykey.pem or ~/.ssh/id_ed25519\n")
+	b.WriteString("        [yellow]Key Passphrase[-]  Only if your key file is protected by its own password\n")
+	b.WriteString("        [gray]You need a password OR a key file (or both) - not necessarily both.[-]\n")
+	b.WriteString("     [lime]4.[-] Press [yellow]Test Ping[-] to check it works, then [yellow]Save Profile[-] and [yellow]Connect[-].\n")
+	b.WriteString("        Next time just pick the saved profile (marked [yellow]⇄ via ...[-]) and press Enter.\n")
+	b.WriteString("   [white]If something goes wrong:[-]\n")
+	b.WriteString("     [red]Bastion Unreachable[-]        Wrong SSH Host/Port, or you need VPN / office network first.\n")
+	b.WriteString("     [red]SSH Authentication Failed[-]  Wrong SSH User, SSH Password or key file for the gateway.\n")
+	b.WriteString("     [red]SSH Key Error[-]              Key file path is wrong, or the key needs a Key Passphrase.\n")
+	b.WriteString("     [red]SSH Host Key Mismatch[-]      The gateway's identity changed. STOP and ask your admin -\n")
+	b.WriteString("                                this can mean someone is intercepting the connection. If the\n")
+	b.WriteString("                                server was simply rebuilt, run: [yellow]ssh-keygen -R <ssh host>[-] and retry.\n")
+	b.WriteString("     [red]Database Unreachable From Bastion[-]  Gateway login worked, but it can't reach the DATABASE\n")
+	b.WriteString("                                Host/Port from step 1 (or a firewall blocks it).\n")
+	b.WriteString("     [red]Authentication Failed[-]      Gateway is fine - the DATABASE User/Password (step 1) is wrong.\n")
+	b.WriteString("   [gray]Safety: the first time you connect, the gateway's identity is remembered in ~/.ssh/known_hosts.\n")
+	b.WriteString("   SSH passwords and passphrases are saved encrypted, just like database passwords.[-]\n\n")
 
 	b.WriteString(" [aqua::b]2. UNDERSTANDING THE SCREEN (THE THREE WORKSPACES)[-::-]\n")
 	b.WriteString("   [white::b]Left Sidebar[-::-]\n")
@@ -159,6 +197,13 @@ func GetLaymanHelpGuide() string {
 
 // ShowComprehensiveHelpModal displays the complete layman help guide in a scrollable, theme-styled modal.
 func ShowComprehensiveHelpModal(app *tview.Application) {
+	showHelpGuide(app, nil)
+}
+
+// showHelpGuide renders the help guide. When onClose is non-nil (e.g. from the login screen,
+// where no workspace exists yet) it is used to restore the previous screen and the guide is
+// shown without the workspace footer; otherwise the main workspace is restored.
+func showHelpGuide(app *tview.Application, onClose func()) {
 	view := tview.NewTextView().
 		SetDynamicColors(true).
 		SetScrollable(true).
@@ -189,6 +234,10 @@ func ShowComprehensiveHelpModal(app *tview.Application) {
 		AddItem(nil, 1, 0, false)
 
 	closeModal := func() {
+		if onClose != nil {
+			onClose()
+			return
+		}
 		if mainFlex != nil {
 			orig := CreateLayoutWithFooter(app, mainFlex)
 			app.SetRoot(orig, true)
@@ -211,6 +260,10 @@ func ShowComprehensiveHelpModal(app *tview.Application) {
 		return e
 	})
 
+	if onClose != nil {
+		app.SetRoot(outerFlex, true).SetFocus(view)
+		return
+	}
 	app.SetRoot(CreateLayoutWithFooter(app, outerFlex), true).SetFocus(view)
 }
 

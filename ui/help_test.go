@@ -14,6 +14,7 @@ func TestGetLaymanHelpGuide(t *testing.T) {
 	}
 
 	expectedSections := []string{
+		"SSH TUNNEL",
 		"UNDERSTANDING THE SCREEN",
 		"GETTING AROUND",
 		"BROWSING & SEARCHING DATABASE OBJECTS",
@@ -100,4 +101,19 @@ func TestShowAboutModalNonCrashing(t *testing.T) {
 	}()
 
 	showAboutModal(app)
+}
+
+func TestHelpGuide_FromLoginScreenReturnsToLogin(t *testing.T) {
+	app := tview.NewApplication()
+	closed := false
+	showHelpGuide(app, func() { closed = true })
+	if closed {
+		t.Fatal("onClose must not run before the guide is dismissed")
+	}
+	guide := GetLaymanHelpGuide()
+	for _, s := range []string{"Use SSH Tunnel (Bastion)", "SSH Key File", "SSH Host Key Mismatch", "Bastion Unreachable"} {
+		if !strings.Contains(guide, s) {
+			t.Errorf("SSH help missing %q", s)
+		}
+	}
 }

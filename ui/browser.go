@@ -694,8 +694,8 @@ func getDDL(db *sql.DB, query string) (string, error) {
 }
 
 func exportAllObjects(outputFile string, progressChan chan string, dbName string) {
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=false",
-		User, Pass, Host, Port, dbName) // parseTime=false keeps raw DB datetime values
+	// parseTime=false keeps raw DB datetime values; activeDSN routes through the SSH tunnel if active.
+	dsn := activeDSN(dbName, "charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=false")
 
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {

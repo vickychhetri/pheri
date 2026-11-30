@@ -316,4 +316,3 @@ func TestExecuteQueryAsync_DefensiveGuards(t *testing.T) {
 		t.Errorf("expected no execution when a query is already running, but got res")
 	}
 }
-

@@ -79,12 +79,12 @@ func TestBuildBrowseQuery(t *testing.T) {
 
 func TestApplySortToSQLQuery(t *testing.T) {
 	tests := []struct {
-		name    string
-		base    string
-		col     string
-		dir     SortDirection
-		want    string
-		wantOK  bool
+		name   string
+		base   string
+		col    string
+		dir    SortDirection
+		want   string
+		wantOK bool
 	}{
 		{
 			name:   "simple select",

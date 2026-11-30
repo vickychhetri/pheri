@@ -141,7 +141,9 @@ func main() {
 	}()
 
 	ui.ShowConnectionForm(app, *user, password, *host, *port)
-	if err := app.Run(); err != nil {
+	err = app.Run()
+	ui.CloseActiveTunnel()
+	if err != nil {
 		panic(err)
 	}
 }

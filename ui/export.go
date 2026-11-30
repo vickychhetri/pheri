@@ -25,11 +25,11 @@ type ExportItem struct {
 }
 
 type InteractiveExportOptions struct {
-	SelectedItems  []ExportItem
-	IncludeSchema  bool
-	IncludeData    bool
-	Format         string // "SQL", "JSON", "CSV"
-	OutputPath     string
+	SelectedItems []ExportItem
+	IncludeSchema bool
+	IncludeData   bool
+	Format        string // "SQL", "JSON", "CSV"
+	OutputPath    string
 }
 
 func ShowExportWizardModal(app *tview.Application, db *sql.DB, dbName string) {

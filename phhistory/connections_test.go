@@ -291,3 +291,90 @@ func TestFilePersistenceAndAutoMigration(t *testing.T) {
 		t.Errorf("expected 2 profiles after delete, got %d", len(afterDelete))
 	}
 }
+
+func TestSSHProfile_RoundtripAndEncryptedAtRest(t *testing.T) {
+	setupTestEnv(t)
+
+	prof := ConnectionProfile{
+		Name:             "rds-prod",
+		Host:             "mydb.abc123.us-east-1.rds.amazonaws.com",
+		Port:             "3306",
+		User:             "app",
+		Pass:             "dbSecret!",
+		Environment:      "PROD",
+		SSHEnabled:       true,
+		SSHHost:          "bastion.example.com",
+		SSHPort:          "2222",
+		SSHUser:          "ec2-user",
+		SSHPass:          "sshSecret!",
+		SSHKeyPath:       "~/.ssh/id_ed25519",
+		SSHKeyPassphrase: "keyPhrase!",
+	}
+	if err := SaveProfile(prof); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(connectionsFilePathOverride)
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	for _, secret := range []string{"dbSecret!", "sshSecret!", "keyPhrase!"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("plaintext secret %q found on disk", secret)
+		}
+	}
+
+	loaded, err := LoadSavedConnections()
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("expected 1 profile, got %d (err=%v)", len(loaded), err)
+	}
+	got := loaded[0]
+	if !got.SSHEnabled || got.SSHHost != "bastion.example.com" || got.SSHPort != "2222" ||
+		got.SSHUser != "ec2-user" || got.SSHKeyPath != "~/.ssh/id_ed25519" {
+		t.Errorf("SSH fields not round-tripped: %+v", got)
+	}
+	if got.SSHPass != "sshSecret!" || got.SSHKeyPassphrase != "keyPhrase!" || got.Pass != "dbSecret!" {
+		t.Errorf("secrets not decrypted correctly: %+v", got)
+	}
+	wantID := "app@mydb.abc123.us-east-1.rds.amazonaws.com:3306 via ec2-user@bastion.example.com"
+	if got.ID != wantID {
+		t.Errorf("expected ID %q, got %q", wantID, got.ID)
+	}
+}
+
+func TestSSHProfile_DisabledClearsSSHFieldsAndKeepsPlainID(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := SaveProfile(ConnectionProfile{
+		Host: "10.0.0.5", Port: "3306", User: "root",
+		SSHEnabled: false, SSHHost: "leftover", SSHPass: "leftover",
+	}); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+	loaded, _ := LoadSavedConnections()
+	if len(loaded) != 1 {
+		t.Fatalf("expected 1 profile, got %d", len(loaded))
+	}
+	if loaded[0].ID != "root@10.0.0.5:3306" {
+		t.Errorf("unexpected ID %q", loaded[0].ID)
+	}
+	if loaded[0].SSHHost != "" || loaded[0].SSHPass != "" {
+		t.Errorf("expected SSH fields cleared when tunnel disabled, got %+v", loaded[0])
+	}
+}
+
+func TestLegacyProfileWithoutSSHFields(t *testing.T) {
+	setupTestEnv(t)
+
+	legacy := `[{"id":"root@127.0.0.1:3306","name":"local","host":"127.0.0.1","port":"3306","user":"root","pass":"","environment":"DEV","read_only":false,"last_used":"2025-01-01T00:00:00Z"}]`
+	if err := os.WriteFile(connectionsFilePathOverride, []byte(legacy), 0600); err != nil {
+		t.Fatalf("write legacy file: %v", err)
+	}
+	loaded, err := LoadSavedConnections()
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("expected 1 legacy profile, got %d (err=%v)", len(loaded), err)
+	}
+	if loaded[0].SSHEnabled || loaded[0].SSHHost != "" {
+		t.Errorf("legacy profile should load with SSH disabled, got %+v", loaded[0])
+	}
+}

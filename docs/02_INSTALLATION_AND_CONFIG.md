@@ -171,6 +171,107 @@ On Unix/Linux/macOS systems, this file is created with restricted read/write per
 ### Profile Switching in TUI
 In the connection form, use the **Quick Saved Profile** dropdown at the top. Selecting a saved profile instantly populates Host, Port, User, Password, Environment Tag, and Read-Only settings.
 
+## 4b. Connecting Through a Gateway Server (SSH Tunnel)
+
+> **In one sentence:** if your database can only be reached "through another server", tick **Use SSH Tunnel (Bastion)**, type in that other server's login, and Pheri connects for you.
+
+### Do I need this?
+You need it if **any** of these are true:
+- Someone told you the database is "in a private network", "in a VPC", or "behind a bastion / jump host".
+- You were given **two** sets of details: one for a server (often with a `.pem` key file) and one for the database.
+- You were told to run a command like `ssh -L 3306:mydb...:3306 user@server` before connecting. **Pheri replaces that command**, so you don't need to run it any more.
+- Connecting directly gives **Connection Timed Out**, but it works for colleagues who use a "tunnel".
+
+If you connect to a database on your own computer (`127.0.0.1` / `localhost`), you **don't** need this.
+
+### How it works (the simple picture)
+```
+  Your computer  ──(secure SSH login)──▶  Gateway server  ──▶  Database
+     (Pheri)                              ("bastion")           (private)
+```
+Your computer can't see the database, but the gateway server can. Pheri logs in to the gateway securely and asks it to pass your database traffic along. Everything else in Pheri works exactly the same.
+
+### Step-by-step
+
+**Step 1: Fill in the DATABASE details (top of the form), exactly as you were given them.**
+
+| Box | What to type | Example |
+| :--- | :--- | :--- |
+| Profile Name | Any name you like | `Production RDS` |
+| Host / IP | The **database** address | `mydb.abc123.us-east-1.rds.amazonaws.com` |
+| Port | The **database** port | `3306` |
+| User / Password | Your **database** login | `app_user` / `••••` |
+
+> Type the database address as you were given it, even if it's a private address like `10.0.3.25`. It only has to make sense to the gateway server, not to your computer.
+
+**Step 2: Tick `Use SSH Tunnel (Bastion)`.** Move down to it with ↓ or Tab, then press **Space** or **Enter**. Six new boxes appear below it.
+
+**Step 3: Fill in the GATEWAY details.**
+
+| Box | What to type | Example |
+| :--- | :--- | :--- |
+| SSH Host | The **gateway server** address | `bastion.mycompany.com` or `3.120.45.10` |
+| SSH Port | Almost always `22` (already filled in) | `22` |
+| SSH User | Your login name **on the gateway** | `ec2-user`, `ubuntu`, or your own name |
+| SSH Password | *Only* if you log in to the gateway with a password | |
+| SSH Key File | *Only* if you were given a key file. Type its full location. | `C:\Users\me\Downloads\mykey.pem` or `~/.ssh/id_ed25519` |
+| Key Passphrase | *Only* if the key file has its own password | |
+
+You need **either** an SSH Password **or** an SSH Key File (or both, if your admin said so).
+
+**Step 4: Test, save, connect.**
+1. Press **Test Ping**. A green **Connection Successful!** message means everything is right.
+2. Press **Save Profile** so you never have to type it again.
+3. Press **Connect**.
+
+Next time, just select the saved profile on the left and press **Enter**. Tunnelled profiles are marked **`⇄ via user@gateway`**.
+
+> 💡 Press **F1** on the login screen at any time for the same step-by-step guide inside Pheri.
+
+### Common cloud examples
+
+| Setup | SSH Host | SSH User | SSH Key File | Host / IP (database) |
+| :--- | :--- | :--- | :--- | :--- |
+| AWS RDS via EC2 (Amazon Linux) | EC2 public IP or DNS | `ec2-user` | the `.pem` file you downloaded | the RDS **endpoint** |
+| AWS RDS via EC2 (Ubuntu) | EC2 public IP or DNS | `ubuntu` | the `.pem` file | the RDS endpoint |
+| Google Cloud / Azure VM | VM's public IP | your VM username | your private key | database private IP |
+| Company server | as given by IT | your company login | as given by IT | as given by IT |
+
+### Something went wrong? Read the message title
+
+| Message you see | What it means | What to do |
+| :--- | :--- | :--- |
+| **Bastion Unreachable** | Pheri can't reach the gateway at all. | Check SSH Host and SSH Port. You may need to turn on your VPN or be on the office network. On AWS, check the security group allows SSH from your IP. |
+| **SSH Authentication Failed** | The gateway refused your login. | Check SSH User (e.g. `ec2-user` vs `ubuntu`), SSH Password, and that you picked the right key file. |
+| **SSH Key Error** | The key file couldn't be used. | Check the file path is correct and the file exists. If the key is password-protected, fill in **Key Passphrase**. |
+| **SSH Configuration Error** | Something required is empty. | Fill in SSH Host, SSH User, and either SSH Password or SSH Key File. |
+| **SSH Host Key Mismatch** | The gateway's identity is different from last time. | ⚠️ **Stop and ask your admin.** This can mean someone is intercepting your connection. Only if the admin confirms the server was rebuilt, run `ssh-keygen -R <SSH Host>` in a terminal and try again. |
+| **Database Unreachable From Bastion** | The gateway login **worked**, but the gateway can't reach the database. | Check the database Host / IP and Port from Step 1. On AWS, check the database's security group allows the gateway server. |
+| **Authentication Failed** (Access denied) / **Database Not Found** | The gateway and the database are both reachable, but the database login is wrong. | Re-check the database User and Password from Step 1. |
+
+### Is it safe?
+- **Yes. All traffic goes through an encrypted SSH connection.** It's the same technology system admins use every day.
+- **Gateway identity check:** the first time you connect, Pheri remembers the gateway's identity in `~/.ssh/known_hosts`, the same file the normal `ssh` command uses. If that identity ever changes, Pheri refuses to connect (see *SSH Host Key Mismatch* above).
+- **Saved secrets are encrypted:** the SSH password and key passphrase are encrypted (AES-256-GCM) in `~/.pheri_connections.json`, just like database passwords. Pheri saves only the **path** to your key file, never the key itself.
+- **Nothing else to install:** Pheri has SSH built in. You don't need PuTTY, OpenSSH, or any other tool, on Windows, macOS or Linux.
+- **Cleans up after itself:** the tunnel closes automatically when you go **Back to Login** or quit Pheri.
+
+### For admins: what's stored in the profile
+```json
+{
+  "id": "app@mydb.internal:3306 via ec2-user@bastion.example.com",
+  "host": "mydb.internal",
+  "port": "3306",
+  "ssh_enabled": true,
+  "ssh_host": "bastion.example.com",
+  "ssh_port": "22",
+  "ssh_user": "ec2-user",
+  "ssh_key_path": "~/.ssh/id_ed25519",
+  "ssh_key_passphrase": "enc:v1:aes-gcm:..."
+}
+```
+Profiles saved by older Pheri versions (without these fields) keep working unchanged.
+
 ---
 
 ## 5. Environment Tags & Read-Only Safeguards
