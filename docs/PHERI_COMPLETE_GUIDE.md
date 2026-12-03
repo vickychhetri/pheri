@@ -131,6 +131,9 @@ Checking "Remember Credentials" in the connection form saves credentials locally
 ### Connecting Through a Gateway Server (SSH Tunnel)
 Is your database in a private network (AWS RDS, a company network) that you reach "through another server"? On the connection form, tick **Use SSH Tunnel (Bastion)** and fill in that server's address, user name, and password or key file. Pheri then connects through it for you, so you don't need to run a separate `ssh -L` command. Press **F1** on the login screen for step-by-step help, or see the full beginner guide in [Installation & Configuration → 4b](02_INSTALLATION_AND_CONFIG.md#4b-connecting-through-a-gateway-server-ssh-tunnel).
 
+### Encrypting the Connection (SSL / TLS)
+Cloud databases usually require encrypted connections. On the connection form, set **SSL / TLS Mode** to `Require` (encrypt only), `Verify-CA` (encrypt + check the certificate is signed by your CA file), or `Verify-Full` (also check the host name, which is recommended), then point **CA File** at your provider's CA bundle. Add **Client Cert** and **Client Key** only if your server requires client certificates. Press **F1** on the login screen for help, or see [Installation & Configuration → 4c](02_INSTALLATION_AND_CONFIG.md#4c-encrypting-the-connection-ssl--tls).
+
 ### Environment Badges & Read-Only Safeguard
 - **`DEV`**: Default mode with cyan/green borders.
 - **`STAGING`**: Amber/yellow borders indicating testing infrastructure.

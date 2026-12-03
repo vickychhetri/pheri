@@ -274,6 +274,108 @@ Profiles saved by older Pheri versions (without these fields) keep working uncha
 
 ---
 
+## 4c. Encrypting the Connection (SSL / TLS)
+
+> **In one sentence:** pick a mode in **SSL / TLS Mode**, point **CA File** at your provider's certificate file, and everything between Pheri and MySQL is encrypted.
+
+### Do I need this?
+You need it if **any** of these are true:
+- Your database is reached **over the internet** (any cloud database: AWS RDS / Aurora, Azure Database for MySQL, Google Cloud SQL, PlanetScale, DigitalOcean, TiDB Cloud…).
+- Connecting with **Disable** shows **Server Requires SSL / TLS**.
+- Your admin gave you files such as `ca.pem`, `client-cert.pem`, `client-key.pem`.
+- Company or compliance rules say database traffic must be encrypted.
+
+For a database on your own computer (`127.0.0.1` / `localhost`) you usually **don't** need it.
+
+### How it works (the simple picture)
+```
+  Without TLS:  Pheri  ──── password + data in plain text ────▶  MySQL
+  With TLS:     Pheri  ════ scrambled, readable only by both ═══▶  MySQL
+                           (+ optional check: "is this really my server?")
+```
+The **mode** decides how hard Pheri checks the server's identity. The **CA File** is what Pheri checks it against.
+
+### Which mode should I choose?
+
+| Mode | Encrypted? | Checks the server is genuine? | Checks the server name? | Use it when |
+| :--- | :---: | :---: | :---: | :--- |
+| **Disable** | No | No | No | Local databases. This is the default, so existing profiles behave exactly as before. |
+| **Require** | Yes | No | No | You just need encryption and have no CA file (quick start, self-signed test servers). |
+| **Verify-CA** | Yes | Yes | No | You have the CA file but connect by **IP address** or a name not in the certificate. |
+| **Verify-Full** | Yes | Yes | Yes | **Recommended for production.** You have the CA file and connect by the official host name. |
+
+> **Require** stops anyone *reading* your traffic, but not an impostor server pretending to be yours. Use **Verify-Full** wherever you can.
+
+### Step-by-step
+
+**Step 1: Fill in the database details as usual** (Host / IP, Port, User, Password).
+
+**Step 2: Choose the mode.** Move to **SSL / TLS Mode**, press **Enter**, pick a mode, and press **Enter** again. For any mode except Disable, three new boxes appear below it. The status line under the form explains the mode you picked.
+
+**Step 3: Fill in the certificate boxes.**
+
+| Box | What to type | Example |
+| :--- | :--- | :--- |
+| CA File | The certificate authority file from your provider or admin. **Leave blank** to use your computer's built-in trusted list. Ignored in Require mode. | `~/certs/global-bundle.pem` or `C:\certs\ca.pem` |
+| Client Cert | *Only* if your admin gave you a personal certificate (mutual TLS). | `~/certs/client-cert.pem` |
+| Client Key | *Only* together with Client Cert: the matching key file. It must **not** be password-protected. | `~/certs/client-key.pem` |
+
+Paths can be full paths or start with `~` (your home folder). Files must be in PEM format (text files that start with `-----BEGIN`).
+
+**Step 4: Test, save, connect.**
+1. Press **Test Ping**. **Connection Successful!** means the encrypted connection works.
+2. Press **Save Profile**. The mode and file paths are saved with the profile.
+3. Press **Connect**.
+
+SSL / TLS works **together with the SSH tunnel** (section 4b): tick both and the database connection is encrypted end-to-end inside the tunnel. With an SSH tunnel and **Verify-Full**, Pheri checks the certificate against the database **Host / IP**, not the gateway.
+
+> 💡 Press **F1** on the login screen at any time for the same guide inside Pheri.
+
+### Common cloud examples
+
+| Provider | Mode | CA File | Host / IP |
+| :--- | :--- | :--- | :--- |
+| AWS RDS / Aurora | Verify-Full | `global-bundle.pem` downloaded from AWS ("Using SSL/TLS to encrypt a connection to a DB instance") | the RDS **endpoint** |
+| Azure Database for MySQL | Verify-Full | the CA certificate linked from your server's **Networking** page in the Azure portal | `yourserver.mysql.database.azure.com` |
+| Google Cloud SQL | Verify-CA (its certificate isn't issued for the IP address) | `server-ca.pem` from the instance's **Connections → Security** page; add Client Cert/Key if the instance requires client certificates | the instance IP |
+| PlanetScale / TiDB Cloud / DigitalOcean | Verify-Full | blank (they use public CAs your computer already trusts), unless the dashboard gives you a CA file | the host from the dashboard |
+| Self-signed / test server | Require | — | as usual |
+
+### Something went wrong? Read the message title
+
+| Message you see | What it means | What to do |
+| :--- | :--- | :--- |
+| **Server Requires SSL / TLS** | The server refuses unencrypted connections. | Change SSL / TLS Mode from Disable to Require or stricter. |
+| **Server Does Not Support SSL / TLS** | You asked for encryption, but SSL is off on the server. | Use Disable, or ask your admin to enable SSL on MySQL. |
+| **Untrusted Server Certificate** | The server's certificate isn't signed by your CA File (or, with CA File blank, by any CA your computer trusts). | Set CA File to your provider's CA bundle. Check you downloaded the right one for your region. |
+| **Certificate Hostname Mismatch** | The certificate is genuine but was issued for a different name than the Host / IP you typed. | Type the host name exactly as your provider shows it (not an IP or alias), or switch to **Verify-CA**. |
+| **Server Certificate Expired** | The server's certificate is out of date. | Tell your admin, who needs to renew it. Also check your computer's date and time. |
+| **CA Certificate Error** | The CA File can't be read or isn't a certificate. | Check the path and that the file starts with `-----BEGIN CERTIFICATE-----`. |
+| **Client Certificate Error** | Client Cert / Client Key problem. | Fill **both** boxes, make sure they belong together, and use a key without a password. |
+| **SSL / TLS Handshake Failed** | The server rejected the secure connection. | Most often the server requires a client certificate: fill Client Cert and Client Key. Otherwise re-check CA File and mode. |
+
+### Is it safe?
+- **Yes, with Verify-CA or Verify-Full.** The connection uses TLS 1.2 or newer, the same encryption as HTTPS. **Require** encrypts but can't detect an impostor server.
+- **Nothing secret is stored for TLS.** Pheri saves only the **paths** to your certificate files, never the files themselves. Keep `client-key.pem` private (on macOS/Linux, `chmod 600`).
+- **Export and import are encrypted too.** Background connections used for export and import use the same TLS settings as your main session.
+- **Password-protected client keys aren't supported.** Remove the password with `openssl pkey -in client-key.pem -out client-key-nopass.pem`, store the result somewhere private, and point Client Key at it.
+
+### For admins: what's stored in the profile
+```json
+{
+  "id": "app@mydb.abc123.us-east-1.rds.amazonaws.com:3306",
+  "host": "mydb.abc123.us-east-1.rds.amazonaws.com",
+  "port": "3306",
+  "tls_mode": "Verify-Full",
+  "tls_ca_path": "~/certs/global-bundle.pem",
+  "tls_cert_path": "~/certs/client-cert.pem",
+  "tls_key_path": "~/certs/client-key.pem"
+}
+```
+`tls_mode` is one of `Disable`, `Require`, `Verify-CA`, `Verify-Full`. Profiles without these fields (older Pheri versions) load as **Disable** and keep working unchanged.
+
+---
+
 ## 5. Environment Tags & Read-Only Safeguards
 
 Pheri provides visual and functional safeguards to prevent operational mistakes when working with critical databases:

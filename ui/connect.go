@@ -23,38 +23,50 @@ var ActiveReadOnly bool = false
 // registered SSH tunnel network name when connected through a bastion (PHERI-20).
 var ActiveNetwork string = "tcp"
 
-// ActiveTunnel is the SSH bastion tunnel backing the current session, if any.
-var ActiveTunnel *dbs.SSHTunnel
+// ActiveTLSName is the registered driver TLS config for the current session (PHERI-21),
+// or "" when the connection is not encrypted.
+var ActiveTLSName string
+
+// ActiveTransport holds the SSH tunnel / TLS registration backing the current session.
+var ActiveTransport *dbs.ConnResources
 
 // activeLoginForm is the connection details form currently shown on the login screen.
 var activeLoginForm *tview.Form
 
-// CloseActiveTunnel tears down the current SSH tunnel (if any) and resets the network to tcp.
-// Call only after the session's *sql.DB pools have been closed.
-func CloseActiveTunnel() {
-	if ActiveTunnel != nil {
-		_ = ActiveTunnel.Close()
-		ActiveTunnel = nil
+// CloseActiveTransport tears down the session's SSH tunnel and TLS registration (if any)
+// and resets to plain tcp. Call only after the session's *sql.DB pools have been closed.
+func CloseActiveTransport() {
+	if ActiveTransport != nil {
+		_ = ActiveTransport.Close()
+		ActiveTransport = nil
 	}
 	ActiveNetwork = "tcp"
+	ActiveTLSName = ""
 }
 
-// activeDSN builds a DSN for the current session credentials, routed over ActiveNetwork so
-// secondary pools (export/import) also travel through the SSH tunnel when one is active.
+// activeDSN builds a DSN for the current session credentials, routed over ActiveNetwork and
+// ActiveTLSName so secondary pools (export/import) use the same tunnel and encryption.
 func activeDSN(dbName, params string) string {
 	network := ActiveNetwork
 	if network == "" {
 		network = "tcp"
 	}
 	dsn := fmt.Sprintf("%s:%s@%s(%s)/%s", User, Pass, network, net.JoinHostPort(Host, Port), dbName)
+	if ActiveTLSName != "" {
+		if params != "" {
+			params += "&"
+		}
+		params += "tls=" + ActiveTLSName
+	}
 	if params != "" {
 		dsn += "?" + params
 	}
 	return dsn
 }
 
-// Connection form item layout. Items 0-7 are fixed; SSH inputs (9-14) are appended only
-// while the "Use SSH Tunnel" checkbox (8) is ticked.
+// Connection form layout. Items 0-8 are fixed. Everything after the TLS mode dropdown is the
+// dynamic tail rebuilt by layoutDynamicFields: [TLS file fields] + SSH toggle + [SSH fields].
+// Dynamic items change position, so always look them up by label.
 const (
 	formIdxName = iota
 	formIdxHost
@@ -64,20 +76,31 @@ const (
 	formIdxEnv
 	formIdxReadOnly
 	formIdxRemember
-	formIdxSSHToggle
-	formIdxSSHHost
-	formIdxSSHPort
-	formIdxSSHUser
-	formIdxSSHPass
-	formIdxSSHKeyPath
-	formIdxSSHKeyPassphrase
+	formIdxTLSMode
 )
 
-const sshToggleLabel = "Use SSH Tunnel (Bastion)"
+const (
+	tlsModeLabel          = "SSL / TLS Mode"
+	tlsCALabel            = "CA File"
+	tlsCertLabel          = "Client Cert"
+	tlsKeyLabel           = "Client Key"
+	sshToggleLabel        = "Use SSH Tunnel (Bastion)"
+	sshHostLabel          = "SSH Host"
+	sshPortLabel          = "SSH Port"
+	sshUserLabel          = "SSH User"
+	sshPassLabel          = "SSH Password"
+	sshKeyPathLabel       = "SSH Key File"
+	sshKeyPassphraseLabel = "Key Passphrase"
+)
 
 // sshFormValues holds the SSH inputs so they survive the fields being hidden and shown again.
 type sshFormValues struct {
 	Host, Port, User, Pass, KeyPath, KeyPassphrase string
+}
+
+// tlsFormValues holds the certificate paths so they survive the fields being hidden.
+type tlsFormValues struct {
+	CAPath, CertPath, KeyPath string
 }
 
 // connectionFormData is a snapshot of every field on the connection form.
@@ -85,14 +108,37 @@ type connectionFormData struct {
 	Name, Host, Port, User, Pass, Env string
 	ReadOnly, Remember, SSHEnabled    bool
 	SSH                               sshFormValues
+	TLSMode                           dbs.TLSMode
+	TLS                               tlsFormValues
+}
+
+func tlsModeOptions() []string {
+	opts := make([]string, len(dbs.TLSModes))
+	for i, m := range dbs.TLSModes {
+		opts[i] = string(m)
+	}
+	return opts
+}
+
+func tlsModeIndex(mode dbs.TLSMode) int {
+	for i, m := range dbs.TLSModes {
+		if m == mode {
+			return i
+		}
+	}
+	return 0
 }
 
 func sshFieldsVisible(form *tview.Form) bool {
-	return form.GetFormItemCount() > formIdxSSHHost
+	return form.GetFormItemIndex(sshHostLabel) >= 0
+}
+
+func tlsFieldsVisible(form *tview.Form) bool {
+	return form.GetFormItemIndex(tlsCALabel) >= 0
 }
 
 func formText(form *tview.Form, idx int) string {
-	if idx >= form.GetFormItemCount() {
+	if idx < 0 || idx >= form.GetFormItemCount() {
 		return ""
 	}
 	if f, ok := form.GetFormItem(idx).(*tview.InputField); ok {
@@ -101,50 +147,104 @@ func formText(form *tview.Form, idx int) string {
 	return ""
 }
 
+func formTextByLabel(form *tview.Form, label string) string {
+	return formText(form, form.GetFormItemIndex(label))
+}
+
 func readSSHValues(form *tview.Form) sshFormValues {
 	return sshFormValues{
-		Host:          formText(form, formIdxSSHHost),
-		Port:          formText(form, formIdxSSHPort),
-		User:          formText(form, formIdxSSHUser),
-		Pass:          formText(form, formIdxSSHPass),
-		KeyPath:       formText(form, formIdxSSHKeyPath),
-		KeyPassphrase: formText(form, formIdxSSHKeyPassphrase),
+		Host:          formTextByLabel(form, sshHostLabel),
+		Port:          formTextByLabel(form, sshPortLabel),
+		User:          formTextByLabel(form, sshUserLabel),
+		Pass:          formTextByLabel(form, sshPassLabel),
+		KeyPath:       formTextByLabel(form, sshKeyPathLabel),
+		KeyPassphrase: formTextByLabel(form, sshKeyPassphraseLabel),
 	}
 }
 
-// syncingSSHToggle is true while setSSHFieldsVisible updates the checkbox programmatically.
+func readTLSValues(form *tview.Form) tlsFormValues {
+	return tlsFormValues{
+		CAPath:   formTextByLabel(form, tlsCALabel),
+		CertPath: formTextByLabel(form, tlsCertLabel),
+		KeyPath:  formTextByLabel(form, tlsKeyLabel),
+	}
+}
+
+func selectedTLSMode(form *tview.Form) dbs.TLSMode {
+	if dd, ok := form.GetFormItem(formIdxTLSMode).(*tview.DropDown); ok {
+		_, opt := dd.GetCurrentOption()
+		return dbs.ParseTLSMode(opt)
+	}
+	return dbs.TLSDisable
+}
+
+func sshToggle(form *tview.Form) *tview.Checkbox {
+	idx := form.GetFormItemIndex(sshToggleLabel)
+	if idx < 0 {
+		return nil
+	}
+	cb, _ := form.GetFormItem(idx).(*tview.Checkbox)
+	return cb
+}
+
+// syncingSSHToggle is true while layoutDynamicFields updates the checkbox programmatically.
 // tview's Checkbox.SetChecked fires the changed callback, so the callback must ignore
 // those calls to avoid infinite recursion and to keep it from overwriting cached values.
 var syncingSSHToggle bool
 
-// setSSHFieldsVisible adds or removes the SSH input fields and syncs the toggle checkbox.
-func setSSHFieldsVisible(form *tview.Form, visible bool, vals sshFormValues) {
-	if cb, ok := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox); ok && cb.IsChecked() != visible {
-		syncingSSHToggle = true
-		cb.SetChecked(visible)
-		syncingSSHToggle = false
+func pathField(label, text, placeholder string) *tview.InputField {
+	return tview.NewInputField().
+		SetLabel(label).
+		SetText(text).
+		SetFieldWidth(30).
+		SetPlaceholder(placeholder)
+}
+
+// layoutDynamicFields rebuilds the form after the TLS mode dropdown. The SSH checkbox is moved,
+// not recreated, so its changed callback survives.
+func layoutDynamicFields(form *tview.Form, tlsVisible bool, tlsVals tlsFormValues, sshVisible bool, sshVals sshFormValues) {
+	toggle := sshToggle(form)
+	for form.GetFormItemCount() > formIdxTLSMode+1 {
+		form.RemoveFormItem(formIdxTLSMode + 1)
 	}
-	for form.GetFormItemCount() > formIdxSSHHost {
-		form.RemoveFormItem(formIdxSSHHost)
+	if tlsVisible {
+		form.
+			AddFormItem(pathField(tlsCALabel, tlsVals.CAPath, "~/certs/ca.pem (blank = system CAs)")).
+			AddFormItem(pathField(tlsCertLabel, tlsVals.CertPath, "optional, for mutual TLS")).
+			AddFormItem(pathField(tlsKeyLabel, tlsVals.KeyPath, "optional, unencrypted PEM key"))
 	}
-	if !visible {
+	if toggle == nil {
 		return
 	}
-	if vals.Port == "" {
-		vals.Port = dbs.DefaultSSHPort
+	if toggle.IsChecked() != sshVisible {
+		syncingSSHToggle = true
+		toggle.SetChecked(sshVisible)
+		syncingSSHToggle = false
 	}
-	keyField := tview.NewInputField().
-		SetLabel("SSH Key File").
-		SetText(vals.KeyPath).
-		SetFieldWidth(30).
-		SetPlaceholder("~/.ssh/id_ed25519")
+	form.AddFormItem(toggle)
+	if !sshVisible {
+		return
+	}
+	if sshVals.Port == "" {
+		sshVals.Port = dbs.DefaultSSHPort
+	}
 	form.
-		AddInputField("SSH Host", vals.Host, 30, nil, nil).
-		AddInputField("SSH Port", vals.Port, 8, nil, nil).
-		AddInputField("SSH User", vals.User, 30, nil, nil).
-		AddPasswordField("SSH Password", vals.Pass, 30, '*', nil).
-		AddFormItem(keyField).
-		AddPasswordField("Key Passphrase", vals.KeyPassphrase, 30, '*', nil)
+		AddInputField(sshHostLabel, sshVals.Host, 30, nil, nil).
+		AddInputField(sshPortLabel, sshVals.Port, 8, nil, nil).
+		AddInputField(sshUserLabel, sshVals.User, 30, nil, nil).
+		AddPasswordField(sshPassLabel, sshVals.Pass, 30, '*', nil).
+		AddFormItem(pathField(sshKeyPathLabel, sshVals.KeyPath, "~/.ssh/id_ed25519")).
+		AddPasswordField(sshKeyPassphraseLabel, sshVals.KeyPassphrase, 30, '*', nil)
+}
+
+// setSSHFieldsVisible shows or hides the SSH inputs, keeping the TLS inputs as they are.
+func setSSHFieldsVisible(form *tview.Form, visible bool, vals sshFormValues) {
+	layoutDynamicFields(form, tlsFieldsVisible(form), readTLSValues(form), visible, vals)
+}
+
+// setTLSFieldsVisible shows or hides the certificate inputs, keeping the SSH inputs as they are.
+func setTLSFieldsVisible(form *tview.Form, visible bool, vals tlsFormValues) {
+	layoutDynamicFields(form, visible, vals, sshFieldsVisible(form), readSSHValues(form))
 }
 
 func readConnectionForm(form *tview.Form) connectionFormData {
@@ -164,8 +264,12 @@ func readConnectionForm(form *tview.Form) connectionFormData {
 	}
 	d.ReadOnly = form.GetFormItem(formIdxReadOnly).(*tview.Checkbox).IsChecked()
 	d.Remember = form.GetFormItem(formIdxRemember).(*tview.Checkbox).IsChecked()
-	if form.GetFormItemCount() > formIdxSSHToggle {
-		d.SSHEnabled = form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox).IsChecked()
+	d.TLSMode = selectedTLSMode(form)
+	if d.TLSMode != dbs.TLSDisable {
+		d.TLS = readTLSValues(form)
+	}
+	if cb := sshToggle(form); cb != nil {
+		d.SSHEnabled = cb.IsChecked()
 	}
 	if d.SSHEnabled {
 		d.SSH = readSSHValues(form)
@@ -185,6 +289,14 @@ func (d connectionFormData) connectConfig() dbs.ConnectConfig {
 			Password:      d.SSH.Pass,
 			KeyPath:       strings.TrimSpace(d.SSH.KeyPath),
 			KeyPassphrase: d.SSH.KeyPassphrase,
+		}
+	}
+	if d.TLSMode != dbs.TLSDisable {
+		cfg.TLS = &dbs.TLSConfig{
+			Mode:     d.TLSMode,
+			CAPath:   strings.TrimSpace(d.TLS.CAPath),
+			CertPath: strings.TrimSpace(d.TLS.CertPath),
+			KeyPath:  strings.TrimSpace(d.TLS.KeyPath),
 		}
 	}
 	return cfg
@@ -210,6 +322,12 @@ func (d connectionFormData) profile() phhistory.ConnectionProfile {
 		p.SSHKeyPath = strings.TrimSpace(d.SSH.KeyPath)
 		p.SSHKeyPassphrase = d.SSH.KeyPassphrase
 	}
+	if d.TLSMode != dbs.TLSDisable {
+		p.TLSMode = string(d.TLSMode)
+		p.TLSCAPath = strings.TrimSpace(d.TLS.CAPath)
+		p.TLSCertPath = strings.TrimSpace(d.TLS.CertPath)
+		p.TLSKeyPath = strings.TrimSpace(d.TLS.KeyPath)
+	}
 	return p
 }
 
@@ -219,12 +337,15 @@ func (d connectionFormData) target() string {
 	if d.SSHEnabled {
 		t += fmt.Sprintf(" via SSH %s@%s", strings.TrimSpace(d.SSH.User), strings.TrimSpace(d.SSH.Host))
 	}
+	if d.TLSMode != dbs.TLSDisable {
+		t += fmt.Sprintf(" (SSL/TLS %s)", d.TLSMode)
+	}
 	return t
 }
 
 func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portArg string) {
 	// Returning to the login screen ends any tunnelled session.
-	CloseActiveTunnel()
+	CloseActiveTransport()
 	ActiveScreen = "login"
 	ActiveLoginDB = nil
 	ActiveEnv = "DEV"
@@ -282,6 +403,25 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		AddDropDown("Environment Tag", []string{"DEV (Development)", "STAGING (Test/Staging)", "PROD (Production)"}, 0, nil).
 		AddCheckbox("Read-Only Mode (Block Write Queries)", false, nil).
 		AddCheckbox("Save Credentials (AES-256-GCM)", true, nil)
+	// TLS paths are cached so switching to Disable and back doesn't lose them.
+	var tlsCache tlsFormValues
+	var onTLSModeChanged func(mode dbs.TLSMode) // set once the status line exists
+	form.AddDropDown(tlsModeLabel, tlsModeOptions(), 0, func(option string, _ int) {
+		if form.GetFormItemCount() <= formIdxTLSMode {
+			return // fired while the dropdown is being constructed
+		}
+		mode := dbs.ParseTLSMode(option)
+		visible := mode != dbs.TLSDisable
+		if tlsFieldsVisible(form) {
+			tlsCache = readTLSValues(form)
+		}
+		if visible != tlsFieldsVisible(form) {
+			setTLSFieldsVisible(form, visible, tlsCache)
+		}
+		if onTLSModeChanged != nil {
+			onTLSModeChanged(mode)
+		}
+	})
 	// SSH values are cached here so unticking and re-ticking the toggle doesn't lose them.
 	var sshCache sshFormValues
 	var onSSHToggled func(checked bool) // set once the status line exists
@@ -315,6 +455,16 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		}
 	}
 
+	onTLSModeChanged = func(mode dbs.TLSMode) {
+		hints := map[dbs.TLSMode]string{
+			dbs.TLSDisable:    " [gray]SSL / TLS OFF: traffic to the database is not encrypted.[-]",
+			dbs.TLSRequire:    " [aqua::b]Require:[-::-] [white]encrypted, but the server's certificate is not checked. CA File is ignored. Press [yellow]F1[white] for a guide.[-]",
+			dbs.TLSVerifyCA:   " [aqua::b]Verify-CA:[-::-] [white]encrypted, and the certificate must be signed by your CA File (name not checked). Press [yellow]F1[white] for a guide.[-]",
+			dbs.TLSVerifyFull: " [aqua::b]Verify-Full:[-::-] [white]encrypted, certificate signed by your CA File AND issued for Host / IP. Press [yellow]F1[white] for a guide.[-]",
+		}
+		testStatusView.SetText(FormatThemeMarkup(hints[mode]))
+	}
+
 	var profiles []phhistory.ConnectionProfile
 	var mainLayout *tview.Flex
 	var connectAction func()
@@ -336,11 +486,14 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		}
 		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(envIdx)
 		form.GetFormItem(6).(*tview.Checkbox).SetChecked(p.ReadOnly)
+		mode := dbs.ParseTLSMode(p.TLSMode)
+		form.GetFormItem(formIdxTLSMode).(*tview.DropDown).SetCurrentOption(tlsModeIndex(mode))
+		tlsCache = tlsFormValues{CAPath: p.TLSCAPath, CertPath: p.TLSCertPath, KeyPath: p.TLSKeyPath}
 		sshCache = sshFormValues{
 			Host: p.SSHHost, Port: p.SSHPort, User: p.SSHUser,
 			Pass: p.SSHPass, KeyPath: p.SSHKeyPath, KeyPassphrase: p.SSHKeyPassphrase,
 		}
-		setSSHFieldsVisible(form, p.SSHEnabled, sshCache)
+		layoutDynamicFields(form, mode != dbs.TLSDisable, tlsCache, p.SSHEnabled, sshCache)
 		testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [gray]Loaded profile '%s'. Press [aqua]Connect[gray] or [yellow]Test Connection[gray].[-]", p.Name)))
 	}
 
@@ -352,8 +505,10 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		form.GetFormItem(4).(*tview.InputField).SetText("")
 		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(0)
 		form.GetFormItem(6).(*tview.Checkbox).SetChecked(false)
+		form.GetFormItem(formIdxTLSMode).(*tview.DropDown).SetCurrentOption(0)
+		tlsCache = tlsFormValues{}
 		sshCache = sshFormValues{}
-		setSSHFieldsVisible(form, false, sshCache)
+		layoutDynamicFields(form, false, tlsCache, false, sshCache)
 		testStatusView.SetText(FormatThemeMarkup(" [gray]Configuring new connection. Enter credentials and connect.[-]"))
 	}
 
@@ -441,13 +596,13 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 
 		cfg := data.connectConfig()
 		go func() {
-			conn, tunnel, err := dbs.ConnectWithTunnel(cfg)
+			conn, transport, err := dbs.ConnectWithTunnel(cfg)
 			if app == nil {
 				// No UI to hand the session to; release resources.
 				if conn != nil {
 					_ = conn.Close()
 				}
-				_ = tunnel.Close()
+				_ = transport.Close()
 				return
 			}
 			app.QueueUpdateDraw(func() {
@@ -483,11 +638,12 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 					_ = phhistory.SaveProfile(data.profile())
 				}
 
-				CloseActiveTunnel()
-				ActiveTunnel = tunnel
-				if tunnel != nil {
-					ActiveNetwork = tunnel.Network()
+				CloseActiveTransport()
+				ActiveTransport = transport
+				if transport.Tunnel != nil {
+					ActiveNetwork = transport.Tunnel.Network()
 				}
+				ActiveTLSName = transport.TLS.Name()
 
 				ShowDatabaseList(app, conn)
 			})
@@ -653,7 +809,7 @@ func attemptBackToLogin(app *tview.Application, db *sql.DB) bool {
 		if db != nil {
 			_ = db.Close()
 		}
-		CloseActiveTunnel()
+		CloseActiveTransport()
 		User = ""
 		Pass = ""
 		Host = ""

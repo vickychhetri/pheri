@@ -57,6 +57,12 @@ type ConnectionProfile struct {
 	SSHPass          string `json:"ssh_pass,omitempty"`
 	SSHKeyPath       string `json:"ssh_key_path,omitempty"`
 	SSHKeyPassphrase string `json:"ssh_key_passphrase,omitempty"`
+
+	// SSL/TLS settings (PHERI-21). Empty TLSMode means Disable, so legacy files remain valid.
+	TLSMode     string `json:"tls_mode,omitempty"`
+	TLSCAPath   string `json:"tls_ca_path,omitempty"`
+	TLSCertPath string `json:"tls_cert_path,omitempty"`
+	TLSKeyPath  string `json:"tls_key_path,omitempty"`
 }
 
 // secretFields returns pointers to every credential field that must be encrypted at rest.

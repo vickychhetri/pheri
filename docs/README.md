@@ -13,7 +13,7 @@ This documentation suite is organized into modular guides covering every aspect 
 | # | Chapter / Guide | Description | Target Audience |
 | :---: | :--- | :--- | :--- |
 | **01** | [Architecture & Design](01_ARCHITECTURE_AND_DESIGN.md) | Internal Go packages, TUI lifecycle, concurrency model, data flow, and dependencies. | Developers, Contributors |
-| **02** | [Installation & Configuration](02_INSTALLATION_AND_CONFIG.md) | Pre-built binaries, Go install, building from source, CLI flags, saved profiles, environment tags, and connecting through an SSH gateway (bastion). | All Users, DevOps |
+| **02** | [Installation & Configuration](02_INSTALLATION_AND_CONFIG.md) | Pre-built binaries, Go install, building from source, CLI flags, saved profiles, environment tags, connecting through an SSH gateway (bastion), and SSL / TLS encryption. | All Users, DevOps |
 | **03** | [UI & Navigation Guide](03_UI_AND_NAVIGATION.md) | Workspace layout, active focus borders, panel cycling, fullscreen toggle, and object search filtering. | All Users |
 | **04** | [SQL Editor & Snippets](04_SQL_EDITOR_AND_SNIPPETS.md) | Custom TUI editor, tokenized syntax highlighting, autocompletion (`Ctrl+T`), snippet templates (`Ctrl+S`), and auto-formatting. | Developers, DBAs |
 | **05** | [Data Grid & Cell Editing](05_DATA_GRID_AND_CELL_EDITING.md) | Interactive result grid, pagination, inline cell editing with primary key resolution, and cell inspector. | Developers, DBAs |
@@ -64,6 +64,7 @@ Pheri also ships with an interactive, searchable web documentation interface loc
 
 - **I just want to start using Pheri**: Read [Installation & Configuration](02_INSTALLATION_AND_CONFIG.md) then keep [Shortcuts & Colon Commands](09_KEYBOARD_SHORTCUTS_AND_COMMANDS.md) open.
 - **My database is in AWS / a private network behind a gateway (bastion) server**: Follow the step-by-step [SSH Tunnel guide](02_INSTALLATION_AND_CONFIG.md#4b-connecting-through-a-gateway-server-ssh-tunnel).
+- **My cloud database says "SSL required" / I was given a `ca.pem` file**: Follow the [SSL / TLS guide](02_INSTALLATION_AND_CONFIG.md#4c-encrypting-the-connection-ssl--tls) to pick the right mode.
 - **I need to export or restore a database**: Head straight to [Backup & Restore Engines](07_BACKUP_AND_RESTORE.md).
 - **I want to analyze slow queries and tune my database**: Check [Performance & Diagnostics](06_PERFORMANCE_AND_DIAGNOSTICS.md) and [SQL Editor & Snippets](04_SQL_EDITOR_AND_SNIPPETS.md).
 - **I want to contribute to Pheri's codebase**: Start with [Architecture & Design](01_ARCHITECTURE_AND_DESIGN.md).
