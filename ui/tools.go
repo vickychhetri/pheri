@@ -298,34 +298,10 @@ func showQueryHistoryModal(app *tview.Application, db *sql.DB, queryEditor *SQLE
 	app.SetRoot(CreateLayoutWithFooter(app, layout), true).SetFocus(list)
 }
 
-// FormatSQLQuery auto-formats SQL text and capitalizes keywords
+// FormatSQLQuery auto-formats SQL queries with proper indentation, line breaks, spacing,
+// and normalized SQL keywords while preserving string literals, identifiers, comments, and query semantics.
 func FormatSQLQuery(rawSQL string) string {
-	if strings.TrimSpace(rawSQL) == "" {
-		return rawSQL
-	}
-
-	keywords := []string{
-		"SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN",
-		"ON", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "INSERT INTO",
-		"VALUES", "UPDATE", "SET", "DELETE FROM", "CREATE TABLE", "ALTER TABLE",
-		"DROP TABLE", "AND", "OR", "IN", "IS NULL", "IS NOT NULL", "LIKE", "AS",
-	}
-
-	formatted := rawSQL
-	for _, kw := range keywords {
-		// Case insensitive replacement for standalone keywords
-		lowerKW := strings.ToLower(kw)
-		formatted = strings.ReplaceAll(formatted, " "+lowerKW+" ", " "+kw+" ")
-		formatted = strings.ReplaceAll(formatted, "\n"+lowerKW+" ", "\n"+kw+" ")
-	}
-
-	// Ensure major clauses start on newlines
-	majorClauses := []string{"FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT"}
-	for _, clause := range majorClauses {
-		formatted = strings.ReplaceAll(formatted, " "+clause+" ", "\n"+clause+" ")
-	}
-
-	return strings.TrimSpace(formatted)
+	return formatSQLScript(rawSQL)
 }
 
 // Helper to format numeric bytes/counts neatly

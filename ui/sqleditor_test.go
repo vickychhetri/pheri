@@ -291,6 +291,24 @@ func TestSQLEditor_ExecutableTextAndStatementAtCursor(t *testing.T) {
 	}
 }
 
+func TestSQLEditor_FormatAndAltFShortcut(t *testing.T) {
+	app := tview.NewApplication()
+	editor := NewSQLEditor(app)
+
+	if editor.Format() {
+		t.Errorf("expected Format() on empty editor to return false")
+	}
+
+	editor.SetText("select id,name from users where active=1;")
+	if res := editor.handleInput(tcell.NewEventKey(tcell.KeyRune, 'f', tcell.ModAlt)); res != nil {
+		t.Fatalf("expected Alt+F to be consumed")
+	}
+	want := "SELECT\n  id,\n  name\nFROM users\nWHERE active = 1;"
+	if editor.GetText() != want {
+		t.Errorf("expected formatted query:\n%s\ngot:\n%s", want, editor.GetText())
+	}
+}
+
 func TestSQLEditor_ViewModesAndTitleTelemetry(t *testing.T) {
 	app := tview.NewApplication()
 	editor := NewSQLEditor(app)

@@ -195,7 +195,7 @@ func GetLaymanHelpGuide() string {
 	b.WriteString("     [gray]3. Type [yellow]:review[-] to see the exact statements and timestamps before committing.\n")
 	b.WriteString("     [gray]4. Press [lime]F10[-] to Commit permanently, or [red]Shift+F10[-] to Rollback safely.\n")
 	b.WriteString("     [gray]5. If you press or click [lime]F2[-] while having uncommitted mutations, a confirmation dialog lets you Commit & Proceed, Rollback & Discard, or Cancel (Esc) without losing context.[-]\n")
-	b.WriteString("   [lime::b]:format / :fmt[-::-]      Auto-Format SQL: Clean indentation and uppercase keywords\n")
+	b.WriteString("   [lime::b]Alt+F / [ Format ] / :format[-::-] Auto-Format SQL with indentation, line breaks & uppercase keywords\n")
 	b.WriteString("   [lime::b]:clear / :cls[-::-]       Clear SQL Editor text\n")
 	b.WriteString("   [lime::b]Ctrl+C / Ctrl+P[-::-]     Copy selected text (or entire query) / Paste from clipboard\n\n")
 

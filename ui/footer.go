@@ -275,9 +275,11 @@ func handleGlobalCommand(app *tview.Application, cmd string) {
 		}
 	case "format", "fmt":
 		if activeSQLEditor != nil {
-			raw := activeSQLEditor.GetText()
-			activeSQLEditor.SetText(FormatSQLQuery(raw))
-			updateFooterText("SQL formatted and keywords normalized!")
+			if activeSQLEditor.Format() {
+				updateFooterText("SQL formatted and keywords normalized!")
+			} else {
+				updateFooterText("SQL query is empty. Nothing to format.")
+			}
 		}
 	case "about", "info":
 		showAboutModal(app)
