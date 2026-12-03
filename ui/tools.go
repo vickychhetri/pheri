@@ -109,9 +109,8 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 
 	table.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
 		if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || e.Key() == tcell.KeyF6 {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-			if tableList != nil {
+			restoreWorkspaceView(app, tableList)
+			if tableList != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
 				util.SetFocusWithBorder(app, tableList)
 			}
 			return nil
@@ -213,9 +212,8 @@ func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
 
 	diffView.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
 		if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || e.Key() == tcell.KeyF7 {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-			if tableList != nil {
+			restoreWorkspaceView(app, tableList)
+			if tableList != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
 				util.SetFocusWithBorder(app, tableList)
 			}
 			return nil
@@ -260,11 +258,11 @@ func showQueryHistoryModal(app *tview.Application, db *sql.DB, queryEditor *SQLE
 				util.SetClipboardText(fullQ)
 				updateFooterText("Query copied to clipboard!")
 			}
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
+			var targetFocus tview.Primitive
 			if queryEditor != nil {
-				app.SetFocus(queryEditor.Editor)
+				targetFocus = queryEditor.Editor
 			}
+			restoreWorkspaceView(app, targetFocus)
 		})
 	}
 
@@ -280,9 +278,8 @@ func showQueryHistoryModal(app *tview.Application, db *sql.DB, queryEditor *SQLE
 
 	list.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
 		if e.Key() == tcell.KeyEscape {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-			if tableList != nil {
+			restoreWorkspaceView(app, tableList)
+			if tableList != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
 				util.SetFocusWithBorder(app, tableList)
 			}
 			return nil
@@ -383,9 +380,8 @@ func ShowCellInspectorModal(app *tview.Application, content string) {
 
 	view.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
 		if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-			if dataTable != nil {
+			restoreWorkspaceView(app, dataTable)
+			if dataTable != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
 				util.SetFocusWithBorder(app, dataTable)
 			}
 			return nil
@@ -432,15 +428,13 @@ func showThemePickerModal(app *tview.Application) {
 			}
 		case "browser":
 			if mainFlex != nil {
-				orig := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(orig, true)
+				restoreWorkspaceView(app, nil)
 			} else {
 				ShowConnectionForm(app, "", "", "", "")
 			}
 		default:
 			if mainFlex != nil {
-				orig := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(orig, true)
+				restoreWorkspaceView(app, nil)
 			} else {
 				ShowConnectionForm(app, "", "", "", "")
 			}

@@ -13,6 +13,31 @@ var footerBar *tview.TextView
 var commandInput *tview.InputField
 var currentApp *tview.Application
 
+// currentWorkspaceLayout returns the active workspace root wrapped with the footer,
+// preserving SQL editor Full-Screen mode when active.
+func currentWorkspaceLayout(app *tview.Application) tview.Primitive {
+	if activeSQLEditor != nil && activeSQLEditor.IsFullscreen && activeQueryPanel != nil {
+		return CreateLayoutWithFooter(app, activeQueryPanel)
+	}
+	return CreateLayoutWithFooter(app, mainFlex)
+}
+
+// restoreWorkspaceView restores the workspace root (preserving Full-Screen mode if active)
+// and moves focus to the SQL editor in Full-Screen or fallbackFocus otherwise.
+func restoreWorkspaceView(app *tview.Application, fallbackFocus tview.Primitive) {
+	if app == nil || mainFlex == nil {
+		return
+	}
+	app.SetRoot(currentWorkspaceLayout(app), true)
+	if activeSQLEditor != nil && activeSQLEditor.IsFullscreen && activeSQLEditor.Editor != nil {
+		app.SetFocus(activeSQLEditor.Editor)
+		return
+	}
+	if fallbackFocus != nil {
+		app.SetFocus(fallbackFocus)
+	}
+}
+
 func CreateLayoutWithFooter(app *tview.Application, mainContent tview.Primitive) tview.Primitive {
 	currentApp = app
 	footerBar = tview.NewTextView()
@@ -200,6 +225,12 @@ func handleGlobalCommand(app *tview.Application, cmd string) {
 		if activeSQLEditor != nil {
 			activeSQLEditor.SetText("")
 		}
+	case "expand":
+		toggleEditorExpand(app)
+	case "fullscreen", "full", "fs":
+		toggleEditorFullscreen(app)
+	case "default", "compact", "restore":
+		setEditorViewMode(app, EditorModeDefault)
 	case "export", "exp":
 		if activeGridDB != nil && activeGridDBName != "" {
 			ShowExportWizardModal(app, activeGridDB, activeGridDBName)
@@ -350,10 +381,7 @@ func showAboutModal(app *tview.Application) {
 		AddItem(nil, 2, 0, false)
 
 	closeModal := func() {
-		if mainFlex != nil {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-		}
+		restoreWorkspaceView(app, nil)
 	}
 
 	view.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
@@ -396,7 +424,7 @@ func ShowCommandPaletteModal(app *tview.Application) {
 	hintView := tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft).
-		SetText(" [gray]Commands: [aqua]commit[-] │ [aqua]rollback[-] │ [aqua]review[-] │ [aqua]autocommit[-] │ [aqua]help[-] │ [aqua]quit[-]")
+		SetText(" [gray]Commands: [aqua]expand[-] │ [aqua]full[-] │ [aqua]default[-] │ [aqua]commit[-] │ [aqua]review[-] │ [aqua]help[-] │ [aqua]quit[-]")
 	hintView.SetBackgroundColor(CurrentTheme.SurfaceBg)
 
 	box := tview.NewFlex().SetDirection(tview.FlexRow).
@@ -418,10 +446,7 @@ func ShowCommandPaletteModal(app *tview.Application) {
 		AddItem(nil, 0, 1, false)
 
 	closePalette := func() {
-		if mainFlex != nil {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-		}
+		restoreWorkspaceView(app, nil)
 	}
 
 	input.SetDoneFunc(func(key tcell.Key) {

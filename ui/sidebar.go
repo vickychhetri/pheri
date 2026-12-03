@@ -165,10 +165,18 @@ func toggleSidebarVisibility(app *tview.Application) {
 	mainFlex.Clear()
 	if isSidebarCollapsed {
 		mainFlex.AddItem(mainCenterPanel, 0, 1, true)
-		updateFooterText("Sidebar collapsed (Full width view). Press Ctrl+B to restore.")
+		if activeSQLEditor != nil && activeSQLEditor.ViewMode == EditorModeFullscreen {
+			updateFooterText("Sidebar collapsed (applies when exiting Full-Screen).")
+		} else {
+			updateFooterText("Sidebar collapsed (Full width view). Press Ctrl+B to restore.")
+		}
 	} else {
 		mainFlex.AddItem(mainLeftPanel, 32, 0, false).
 			AddItem(mainCenterPanel, 0, 1, true)
-		updateFooterText("Sidebar restored.")
+		if activeSQLEditor != nil && activeSQLEditor.ViewMode == EditorModeFullscreen {
+			updateFooterText("Sidebar restored (applies when exiting Full-Screen).")
+		} else {
+			updateFooterText("Sidebar restored.")
+		}
 	}
 }

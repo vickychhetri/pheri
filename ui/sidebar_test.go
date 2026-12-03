@@ -13,10 +13,16 @@ func saveUIGlobals(t *testing.T) {
 	sDBList, sAllDBs := dataBaseList, allDatabases
 	sFlex, sLeft, sCenter, sCollapsed := mainFlex, mainLeftPanel, mainCenterPanel, isSidebarCollapsed
 	sFooter, sEditor := footerBar, activeSQLEditor
+	sQueryPanel, sExpandBtn, sFullBtn := activeQueryPanel, editorExpandButton, editorFullButton
+	sTable, sTableList, sSearch, sScreen := dataTable, tableList, SchemaSearchInput, ActiveScreen
+	sResults := resultsContainer
 	t.Cleanup(func() {
 		dataBaseList, allDatabases = sDBList, sAllDBs
 		mainFlex, mainLeftPanel, mainCenterPanel, isSidebarCollapsed = sFlex, sLeft, sCenter, sCollapsed
 		footerBar, activeSQLEditor = sFooter, sEditor
+		activeQueryPanel, editorExpandButton, editorFullButton = sQueryPanel, sExpandBtn, sFullBtn
+		dataTable, tableList, SchemaSearchInput, ActiveScreen = sTable, sTableList, sSearch, sScreen
+		resultsContainer = sResults
 		isQueryRunning.Store(false)
 	})
 }

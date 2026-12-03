@@ -334,11 +334,7 @@ func PromptUncommittedChangesModal(app *tview.Application, actionName string, on
 			fallthrough
 		default:
 			if mainFlex != nil {
-				orig := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(orig, true)
-				if dataTable != nil {
-					app.SetFocus(dataTable)
-				}
+				restoreWorkspaceView(app, dataTable)
 			} else if ActiveLoginDB != nil {
 				ShowDatabaseList(app, ActiveLoginDB)
 			} else {
@@ -439,11 +435,7 @@ func ShowTransactionReviewModal(app *tview.Application, db *sql.DB, onCommit fun
 
 	closeModal := func() {
 		if mainFlex != nil && app != nil {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-			if dataTable != nil {
-				app.SetFocus(dataTable)
-			}
+			restoreWorkspaceView(app, dataTable)
 		}
 	}
 
