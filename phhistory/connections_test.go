@@ -474,3 +474,39 @@ func TestTLSProfile_Roundtrip(t *testing.T) {
 		t.Errorf("TLS must not change the profile ID, got %q", got.ID)
 	}
 }
+
+func TestPostgresProfile_RoundtripAndSeparateIdentity(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := SaveProfile(ConnectionProfile{
+		Name: "local-mysql", Engine: "mysql", Host: "127.0.0.1", Port: "3306", User: "admin", Pass: "pw1",
+	}); err != nil {
+		t.Fatalf("SaveProfile mysql failed: %v", err)
+	}
+	if err := SaveProfile(ConnectionProfile{
+		Name: "local-pg", Engine: "postgres", Host: "127.0.0.1", Port: "5432", User: "admin", Pass: "pw2", Database: "appdb",
+	}); err != nil {
+		t.Fatalf("SaveProfile postgres failed: %v", err)
+	}
+
+	loaded, err := LoadSavedConnections()
+	if err != nil || len(loaded) != 2 {
+		t.Fatalf("expected 2 profiles without collision, got %d (err=%v)", len(loaded), err)
+	}
+
+	var pg *ConnectionProfile
+	for i := range loaded {
+		if loaded[i].Engine == "postgres" {
+			pg = &loaded[i]
+		}
+	}
+	if pg == nil {
+		t.Fatalf("missing postgres profile: %+v", loaded)
+	}
+	if pg.Database != "appdb" || pg.Pass != "pw2" {
+		t.Errorf("unexpected postgres profile fields: %+v", *pg)
+	}
+	if pg.ID != "postgres://admin@127.0.0.1:5432/appdb" {
+		t.Errorf("unexpected postgres ProfileID: %q", pg.ID)
+	}
+}

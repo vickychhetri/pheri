@@ -29,6 +29,7 @@ const (
 
 // ConnectConfig defines connection parameters, timeouts, and pooling limits.
 type ConnectConfig struct {
+	Engine          Engine
 	User            string
 	Pass            string
 	Host            string
@@ -53,15 +54,28 @@ type ConnectConfig struct {
 	TLS *TLSConfig
 	// tlsName is the registered driver TLS config name, set by openTLSFor.
 	tlsName string
+	// sshTunnel holds the opened bastion tunnel so PostgreSQL DialFunc can dial through it.
+	sshTunnel *SSHTunnel
 }
 
 // DefaultConnectConfig returns a ConnectConfig with safe default timeouts and pool settings.
 func DefaultConnectConfig(user, pass, host, port string) ConnectConfig {
+	return DefaultConnectConfigForEngine(EngineMySQL, user, pass, host, port)
+}
+
+// DefaultConnectConfigForEngine returns a ConnectConfig initialized for the given SQL engine.
+func DefaultConnectConfigForEngine(engine Engine, user, pass, host, port string) ConnectConfig {
+	eng := ParseEngine(string(engine))
+	if strings.TrimSpace(port) == "" {
+		port = eng.DefaultPort()
+	}
 	return ConnectConfig{
+		Engine:          eng,
 		User:            user,
 		Pass:            pass,
 		Host:            host,
 		Port:            port,
+		Database:        eng.DefaultDatabase(),
 		DialTimeout:     DefaultDialTimeout,
 		ReadTimeout:     DefaultReadTimeout,
 		WriteTimeout:    DefaultWriteTimeout,
@@ -195,6 +209,9 @@ func GetPoolStats(db *sql.DB) PoolStatsSummary {
 
 // OpenWithConfig creates a *sql.DB connection pool with configured limits, without executing Ping.
 func OpenWithConfig(cfg ConnectConfig) (*sql.DB, error) {
+	if ParseEngine(string(cfg.Engine)) == EnginePostgres {
+		return openPostgresWithConfig(cfg)
+	}
 	dsn := BuildDSN(cfg)
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -242,6 +259,21 @@ func (r *ConnResources) Close() error {
 	return r.Tunnel.Close()
 }
 
+// AttachTransport binds an already-open session transport (SSH tunnel and/or TLS registration)
+// onto cfg so secondary pools (export/import/DB switching) share the same transport.
+func AttachTransport(cfg *ConnectConfig, res *ConnResources) {
+	if cfg == nil || res == nil {
+		return
+	}
+	if res.Tunnel != nil {
+		cfg.Network = res.Tunnel.Network()
+		cfg.sshTunnel = res.Tunnel
+	}
+	if res.TLS != nil {
+		cfg.tlsName = res.TLS.Name()
+	}
+}
+
 // ConnectWithTunnel opens an SSH tunnel and registers TLS when configured, then connects
 // and pings. On failure everything opened is released before returning.
 func ConnectWithTunnel(cfg ConnectConfig) (*sql.DB, *ConnResources, error) {
@@ -283,6 +315,10 @@ func openTLSFor(cfg *ConnectConfig) (*TLSRegistration, error) {
 	if !cfg.TLS.Enabled() {
 		return nil, nil
 	}
+	// PostgreSQL passes *tls.Config directly on pgx.ConnConfig without a driver registry.
+	if ParseEngine(string(cfg.Engine)) == EnginePostgres {
+		return nil, nil
+	}
 	host := strings.TrimSpace(cfg.Host)
 	if host == "" {
 		host = DefaultHost
@@ -305,6 +341,7 @@ func openTunnelFor(cfg *ConnectConfig) (*SSHTunnel, error) {
 		return nil, err
 	}
 	cfg.Network = tunnel.Network()
+	cfg.sshTunnel = tunnel
 	return tunnel, nil
 }
 
@@ -342,7 +379,11 @@ func TestConnectionWithConfig(cfg ConnectConfig) (time.Duration, string, error) 
 	latency := time.Since(start)
 
 	var version string
-	_ = db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version)
+	versionQuery := "SELECT VERSION()"
+	if ParseEngine(string(cfg.Engine)) == EnginePostgres {
+		versionQuery = "SELECT version()"
+	}
+	_ = db.QueryRowContext(ctx, versionQuery).Scan(&version)
 
 	return latency, version, nil
 }
@@ -436,6 +477,11 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 		}
 	}
 
+	// 1b. Check for typed PostgreSQL driver errors
+	if pgInfo, ok := categorizePostgresError(err, info); ok {
+		return pgInfo
+	}
+
 	// 2. Check for typed DNS errors
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
@@ -468,7 +514,7 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 		info.Category = ErrCategoryRefused
 		info.Title = "Connection Refused"
 		info.Message = "The host actively refused or rejected the connection attempt."
-		info.Hint = "Verify that the MySQL service is actively running and listening on the specified port."
+		info.Hint = "Verify that the database service is actively running and listening on the specified port."
 		return info
 	}
 
@@ -482,11 +528,11 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 	}
 
 	// 6. String-based Auth fallback
-	if strings.Contains(errLower, "access denied") {
+	if strings.Contains(errLower, "access denied") || strings.Contains(errLower, "password authentication failed") {
 		info.Category = ErrCategoryAuth
 		info.Title = "Authentication Failed"
-		info.Message = "Access denied for user."
-		info.Hint = "Verify database username, password, and host access grants."
+		info.Message = "Authentication rejected by the database server."
+		info.Hint = "Verify database username, password, and host access permissions."
 		return info
 	}
 

@@ -296,3 +296,32 @@ func TestSSHToggle_UserToggleKeepsTypedValues(t *testing.T) {
 		t.Errorf("expected typed SSH host to survive toggle, got %q", got)
 	}
 }
+
+func TestConnectionForm_EngineSwitchDefaultsAndReadForm(t *testing.T) {
+	app := tview.NewApplication()
+	form := findConnectionForm(t, app)
+
+	engineDD := form.GetFormItem(formIdxEngine).(*tview.DropDown)
+	engineDD.SetCurrentOption(engineIndex(dbs.EnginePostgres))
+
+	data := readConnectionForm(form)
+	if data.Engine != dbs.EnginePostgres {
+		t.Fatalf("expected PostgreSQL engine, got %v", data.Engine)
+	}
+	if data.Port != "5432" || data.User != "postgres" || data.Database != "postgres" {
+		t.Errorf("expected postgres defaults (5432/postgres/postgres), got port=%q user=%q db=%q", data.Port, data.User, data.Database)
+	}
+
+	cfg := data.connectConfig()
+	if cfg.Engine != dbs.EnginePostgres || cfg.Port != "5432" || cfg.Database != "postgres" {
+		t.Errorf("unexpected connectConfig: %+v", cfg)
+	}
+
+	// Custom port should not be overwritten when switching back to MySQL
+	form.GetFormItem(formIdxPort).(*tview.InputField).SetText("15432")
+	engineDD.SetCurrentOption(engineIndex(dbs.EngineMySQL))
+	back := readConnectionForm(form)
+	if back.Engine != dbs.EngineMySQL || back.Port != "15432" || back.User != "root" || back.Database != "" {
+		t.Errorf("expected MySQL switch keeping custom port 15432, got %+v", back)
+	}
+}
