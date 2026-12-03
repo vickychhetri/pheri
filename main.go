@@ -3,6 +3,7 @@ package main
 
 import (
 	"flag"
+	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
 	"mysql-tui/ui"
 	"os"
@@ -78,6 +79,8 @@ func resolveHistoryDBPath() string {
 
 func main() {
 
+	engine := flag.String("engine", "mysql", "Database engine (mysql or postgres)")
+	dbName := flag.String("db", "", "Initial database name")
 	user := flag.String("u", "", "Username")
 	pass := flag.String("p", "", "Password")
 	host := flag.String("host", "localhost", "Hostname")
@@ -92,6 +95,17 @@ func main() {
 	// Add more flags as needed
 	// Parse command line flags
 	flag.Parse()
+
+	parsedEngine := dbs.ParseEngine(*engine)
+	portExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portExplicit = true
+		}
+	})
+	if !portExplicit {
+		*port = parsedEngine.DefaultPort()
+	}
 
 	// Check if password is provided
 	var password string
@@ -140,7 +154,7 @@ func main() {
 		}
 	}()
 
-	ui.ShowConnectionForm(app, *user, password, *host, *port)
+	ui.ShowConnectionFormWithEngine(app, parsedEngine, *user, password, *host, *port, *dbName)
 	err = app.Run()
 	ui.CloseActiveTransport()
 	if err != nil {

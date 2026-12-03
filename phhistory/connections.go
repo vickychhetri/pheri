@@ -41,11 +41,13 @@ var (
 type ConnectionProfile struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
+	Engine      string    `json:"engine,omitempty"` // "mysql" (default) or "postgres"
 	Host        string    `json:"host"`
 	Port        string    `json:"port"`
 	User        string    `json:"user"`
 	Pass        string    `json:"pass"`
-	Environment string    `json:"environment"` // "DEV", "STAGING", "PROD"
+	Database    string    `json:"database,omitempty"` // Initial database (primarily PostgreSQL)
+	Environment string    `json:"environment"`        // "DEV", "STAGING", "PROD"
 	ReadOnly    bool      `json:"read_only"`
 	LastUsed    time.Time `json:"last_used"`
 
@@ -74,13 +76,21 @@ func (p *ConnectionProfile) secretFields() []*string {
 	return []*string{&p.Pass, &p.SSHPass, &p.SSHKeyPassphrase}
 }
 
-// ProfileID returns the stable identifier for a profile: user@host:port, suffixed with the
-// bastion when SSH tunneling is enabled so the same DB via different bastions doesn't collide.
+// ProfileID returns the stable identifier for a profile: user@host:port (prefixed with
+// postgres:// for PostgreSQL), suffixed with the bastion when SSH tunneling is enabled so
+// the same DB via different engines or bastions doesn't collide.
 func ProfileID(p ConnectionProfile) string {
 	id := fmt.Sprintf("%s@%s:%s", p.User, p.Host, p.Port)
 	if p.SocketEnabled && p.SocketPath != "" {
 		// A socket connection ignores Host/Port, so they must not form the identity.
 		id = fmt.Sprintf("%s@unix(%s)", p.User, p.SocketPath)
+	}
+	eng := strings.ToLower(strings.TrimSpace(p.Engine))
+	if eng == "postgres" || eng == "postgresql" || eng == "pg" {
+		id = "postgres://" + id
+		if db := strings.TrimSpace(p.Database); db != "" {
+			id += "/" + db
+		}
 	}
 	if p.SSHEnabled && p.SSHHost != "" {
 		id += fmt.Sprintf(" via %s@%s", p.SSHUser, p.SSHHost)

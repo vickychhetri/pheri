@@ -18,6 +18,9 @@ var user, pass, host, port string
 var User, Pass, Host, Port string
 var ActiveEnv string = "DEV"
 var ActiveReadOnly bool = false
+var ActiveEngine dbs.Engine = dbs.EngineMySQL
+var ActiveDatabase string
+var ActiveConnectConfig dbs.ConnectConfig
 
 // ActiveNetwork is the MySQL driver network for the current session: "tcp", or the
 // registered SSH tunnel network name when connected through a bastion (PHERI-20).
@@ -46,6 +49,23 @@ func CloseActiveTransport() {
 	ActiveNetwork = "tcp"
 	ActiveTLSName = ""
 	ActiveSocketPath = ""
+	ActiveEngine = dbs.EngineMySQL
+	ActiveDatabase = ""
+	ActiveConnectConfig = dbs.ConnectConfig{}
+}
+
+// openSessionPool opens a new *sql.DB pool targeting dbName using the active engine and transport.
+func openSessionPool(dbName string) (*sql.DB, error) {
+	cfg := ActiveConnectConfig
+	if cfg.Engine == "" {
+		cfg = dbs.DefaultConnectConfigForEngine(ActiveEngine, User, Pass, Host, Port)
+	}
+	cfg.Database = dbName
+	if ActiveSocketPath != "" && cfg.SocketPath == "" {
+		cfg.SocketPath = ActiveSocketPath
+	}
+	dbs.AttachTransport(&cfg, ActiveTransport)
+	return dbs.OpenWithConfig(cfg)
 }
 
 // activeDSN builds a DSN for the current session credentials, routed over ActiveNetwork and
@@ -80,11 +100,13 @@ func activeDSN(dbName, params string) string {
 // dynamic tail rebuilt by layoutDynamicFields: [TLS file fields] + SSH toggle + [SSH fields].
 // Dynamic items change position, so always look them up by label.
 const (
-	formIdxName = iota
+	formIdxEngine = iota
+	formIdxName
 	formIdxHost
 	formIdxPort
 	formIdxUser
 	formIdxPass
+	formIdxDatabase
 	formIdxEnv
 	formIdxReadOnly
 	formIdxRemember
@@ -92,6 +114,8 @@ const (
 )
 
 const (
+	engineLabel           = "Database Engine"
+	databaseLabel         = "Database"
 	tlsModeLabel          = "SSL / TLS Mode"
 	tlsCALabel            = "CA File"
 	tlsCertLabel          = "Client Cert"
@@ -119,13 +143,41 @@ type tlsFormValues struct {
 
 // connectionFormData is a snapshot of every field on the connection form.
 type connectionFormData struct {
-	Name, Host, Port, User, Pass, Env string
+	Engine                            dbs.Engine
+	Name, Host, Port, User, Pass      string
+	Database, Env                     string
 	ReadOnly, Remember, SSHEnabled    bool
 	SSH                               sshFormValues
 	TLSMode                           dbs.TLSMode
 	TLS                               tlsFormValues
 	SocketEnabled                     bool
 	SocketPath                        string
+}
+
+func engineOptions() []string {
+	opts := make([]string, len(dbs.Engines))
+	for i, e := range dbs.Engines {
+		opts[i] = e.DisplayName()
+	}
+	return opts
+}
+
+func engineIndex(eng dbs.Engine) int {
+	target := dbs.ParseEngine(string(eng))
+	for i, e := range dbs.Engines {
+		if e == target {
+			return i
+		}
+	}
+	return 0
+}
+
+func selectedEngine(form *tview.Form) dbs.Engine {
+	if dd, ok := form.GetFormItem(formIdxEngine).(*tview.DropDown); ok {
+		_, opt := dd.GetCurrentOption()
+		return dbs.ParseEngine(opt)
+	}
+	return dbs.EngineMySQL
 }
 
 func tlsModeOptions() []string {
@@ -216,6 +268,7 @@ func socketFieldVisible(form *tview.Form) bool {
 // ignore those calls to avoid infinite recursion and to keep it from overwriting cached values.
 var syncingSSHToggle bool
 var syncingSocketToggle bool
+var syncingEngineToggle bool
 
 // setCheckboxSilently syncs a toggle without letting its changed callback act on the update.
 func setCheckboxSilently(cb *tview.Checkbox, checked bool, guard *bool) {
@@ -327,12 +380,14 @@ func setSocketFieldVisible(form *tview.Form, visible bool, path string) {
 
 func readConnectionForm(form *tview.Form) connectionFormData {
 	d := connectionFormData{
-		Name: formText(form, formIdxName),
-		Host: formText(form, formIdxHost),
-		Port: formText(form, formIdxPort),
-		User: formText(form, formIdxUser),
-		Pass: formText(form, formIdxPass),
-		Env:  "DEV",
+		Engine:   selectedEngine(form),
+		Name:     formText(form, formIdxName),
+		Host:     formText(form, formIdxHost),
+		Port:     formText(form, formIdxPort),
+		User:     formText(form, formIdxUser),
+		Pass:     formText(form, formIdxPass),
+		Database: strings.TrimSpace(formText(form, formIdxDatabase)),
+		Env:      "DEV",
 	}
 	_, envOpt := form.GetFormItem(formIdxEnv).(*tview.DropDown).GetCurrentOption()
 	if strings.Contains(envOpt, "PROD") {
@@ -363,7 +418,10 @@ func readConnectionForm(form *tview.Form) connectionFormData {
 
 // connectConfig converts the form snapshot into a dbs.ConnectConfig (with SSH if enabled).
 func (d connectionFormData) connectConfig() dbs.ConnectConfig {
-	cfg := dbs.DefaultConnectConfig(d.User, d.Pass, d.Host, d.Port)
+	cfg := dbs.DefaultConnectConfigForEngine(d.Engine, d.User, d.Pass, d.Host, d.Port)
+	if strings.TrimSpace(d.Database) != "" {
+		cfg.Database = strings.TrimSpace(d.Database)
+	}
 	if d.SSHEnabled {
 		cfg.SSH = &dbs.SSHConfig{
 			Enabled:       true,
@@ -393,10 +451,12 @@ func (d connectionFormData) connectConfig() dbs.ConnectConfig {
 func (d connectionFormData) profile() phhistory.ConnectionProfile {
 	p := phhistory.ConnectionProfile{
 		Name:        d.Name,
+		Engine:      string(dbs.ParseEngine(string(d.Engine))),
 		Host:        d.Host,
 		Port:        d.Port,
 		User:        d.User,
 		Pass:        d.Pass,
+		Database:    strings.TrimSpace(d.Database),
 		Environment: d.Env,
 		ReadOnly:    d.ReadOnly,
 		SSHEnabled:  d.SSHEnabled,
@@ -438,6 +498,11 @@ func (d connectionFormData) target() string {
 }
 
 func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portArg string) {
+	ShowConnectionFormWithEngine(app, dbs.EngineMySQL, userArg, passArg, hostArg, portArg, "")
+}
+
+// ShowConnectionFormWithEngine launches the login screen or connects immediately when CLI args are given.
+func ShowConnectionFormWithEngine(app *tview.Application, engineArg dbs.Engine, userArg, passArg, hostArg, portArg, dbArg string) {
 	// Returning to the login screen ends any tunnelled session.
 	CloseActiveTransport()
 	ActiveScreen = "login"
@@ -446,11 +511,19 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	ActiveReadOnly = false
 
 	if userArg != "" && hostArg != "" && portArg != "" {
+		eng := dbs.ParseEngine(string(engineArg))
+		cfg := dbs.DefaultConnectConfigForEngine(eng, userArg, passArg, hostArg, portArg)
+		if strings.TrimSpace(dbArg) != "" {
+			cfg.Database = strings.TrimSpace(dbArg)
+		}
+		ActiveEngine = eng
+		ActiveDatabase = cfg.Database
+		ActiveConnectConfig = cfg
 		User = userArg
 		Pass = passArg
 		Host = hostArg
-		Port = portArg
-		conn, err := dbs.Connect(userArg, passArg, hostArg, portArg)
+		Port = cfg.Port
+		conn, err := dbs.ConnectWithConfig(cfg)
 		if err != nil {
 			errInfo := dbs.CategorizeConnectionError(err)
 			log.Printf("Connection error (%s): %s - %s", errInfo.Category, errInfo.Title, errInfo.Message)
@@ -468,7 +541,7 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	header := tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignCenter)
-	header.SetText(FormatThemeMarkup(" [white::b]PHERI DATABASE MANAGER[-::-]  [gray]v4.0.0[-]  [gray]│[-]  [aqua::b]Terminal MySQL Client[-::-]"))
+	header.SetText(FormatThemeMarkup(" [white::b]PHERI DATABASE MANAGER[-::-]  [gray]v4.0.0[-]  [gray]│[-]  [aqua::b]Terminal MySQL & PostgreSQL Client[-::-]"))
 	header.SetBackgroundColor(CurrentTheme.HeaderBg)
 
 	// 2. Left Panel: Saved Connection Profiles List
@@ -488,12 +561,43 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	form.SetButtonBackgroundColor(CurrentTheme.SelectedBg)
 	form.SetButtonTextColor(CurrentTheme.SelectedFg)
 
+	var onEngineChanged func(eng dbs.Engine) // set once the status line exists
 	form.
+		AddDropDown(engineLabel, engineOptions(), 0, func(option string, _ int) {
+			if syncingEngineToggle || form.GetFormItemCount() <= formIdxDatabase {
+				return
+			}
+			eng := dbs.ParseEngine(option)
+			if portField, ok := form.GetFormItem(formIdxPort).(*tview.InputField); ok {
+				curPort := strings.TrimSpace(portField.GetText())
+				if curPort == "" || curPort == dbs.DefaultPort || curPort == dbs.DefaultPostgresPort {
+					portField.SetText(eng.DefaultPort())
+				}
+			}
+			if userField, ok := form.GetFormItem(formIdxUser).(*tview.InputField); ok {
+				curUser := strings.TrimSpace(userField.GetText())
+				if curUser == "" || curUser == "root" || curUser == "postgres" {
+					userField.SetText(eng.DefaultUser())
+				}
+			}
+			if dbField, ok := form.GetFormItem(formIdxDatabase).(*tview.InputField); ok {
+				curDB := strings.TrimSpace(dbField.GetText())
+				if eng == dbs.EnginePostgres && curDB == "" {
+					dbField.SetText(dbs.EnginePostgres.DefaultDatabase())
+				} else if eng == dbs.EngineMySQL && curDB == dbs.EnginePostgres.DefaultDatabase() {
+					dbField.SetText("")
+				}
+			}
+			if onEngineChanged != nil {
+				onEngineChanged(eng)
+			}
+		}).
 		AddInputField("Profile Name", "", 30, nil, nil).
 		AddInputField("Host / IP", "127.0.0.1", 30, nil, nil).
 		AddInputField("Port", "3306", 8, nil, nil).
 		AddInputField("User", "root", 30, nil, nil).
 		AddPasswordField("Password", "", 30, '*', nil).
+		AddInputField(databaseLabel, "", 30, nil, nil).
 		AddDropDown("Environment Tag", []string{"DEV (Development)", "STAGING (Test/Staging)", "PROD (Production)"}, 0, nil).
 		AddCheckbox("Read-Only Mode (Block Write Queries)", false, nil).
 		AddCheckbox("Save Credentials (AES-256-GCM)", true, nil)
@@ -556,6 +660,14 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	testStatusView.SetBackgroundColor(CurrentTheme.HeaderBg)
 	testStatusView.SetText(FormatThemeMarkup(" [gray]Ready. Select a profile or enter connection credentials.[-]"))
 
+	onEngineChanged = func(eng dbs.Engine) {
+		if eng == dbs.EnginePostgres {
+			testStatusView.SetText(FormatThemeMarkup(" [aqua::b]PostgreSQL selected:[-::-] [white]Default port 5432, initial database 'postgres' (supports SSL, SSH & Unix socket).[-]"))
+		} else {
+			testStatusView.SetText(FormatThemeMarkup(" [aqua::b]MySQL selected:[-::-] [white]Default port 3306 (Database field is optional).[-]"))
+		}
+	}
+
 	onSSHToggled = func(checked bool) {
 		if checked {
 			testStatusView.SetText(FormatThemeMarkup(" [aqua::b]SSH Tunnel ON:[-::-] [white]Host/Port above = the database. Fill the gateway (bastion) login below. Press [yellow]F1[white] for a step-by-step guide.[-]"))
@@ -589,11 +701,25 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 	var reloadProfiles func(targetName string)
 
 	populateFormWithProfile := func(p phhistory.ConnectionProfile) {
-		form.GetFormItem(0).(*tview.InputField).SetText(p.Name)
-		form.GetFormItem(1).(*tview.InputField).SetText(p.Host)
-		form.GetFormItem(2).(*tview.InputField).SetText(p.Port)
-		form.GetFormItem(3).(*tview.InputField).SetText(p.User)
-		form.GetFormItem(4).(*tview.InputField).SetText(p.Pass)
+		eng := dbs.ParseEngine(p.Engine)
+		syncingEngineToggle = true
+		form.GetFormItem(formIdxEngine).(*tview.DropDown).SetCurrentOption(engineIndex(eng))
+		syncingEngineToggle = false
+
+		form.GetFormItem(formIdxName).(*tview.InputField).SetText(p.Name)
+		form.GetFormItem(formIdxHost).(*tview.InputField).SetText(p.Host)
+		portVal := p.Port
+		if strings.TrimSpace(portVal) == "" {
+			portVal = eng.DefaultPort()
+		}
+		form.GetFormItem(formIdxPort).(*tview.InputField).SetText(portVal)
+		form.GetFormItem(formIdxUser).(*tview.InputField).SetText(p.User)
+		form.GetFormItem(formIdxPass).(*tview.InputField).SetText(p.Pass)
+		dbVal := p.Database
+		if eng == dbs.EnginePostgres && strings.TrimSpace(dbVal) == "" {
+			dbVal = eng.DefaultDatabase()
+		}
+		form.GetFormItem(formIdxDatabase).(*tview.InputField).SetText(dbVal)
 
 		envIdx := 0
 		if p.Environment == "STAGING" {
@@ -601,8 +727,8 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 		} else if p.Environment == "PROD" {
 			envIdx = 2
 		}
-		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(envIdx)
-		form.GetFormItem(6).(*tview.Checkbox).SetChecked(p.ReadOnly)
+		form.GetFormItem(formIdxEnv).(*tview.DropDown).SetCurrentOption(envIdx)
+		form.GetFormItem(formIdxReadOnly).(*tview.Checkbox).SetChecked(p.ReadOnly)
 		mode := dbs.ParseTLSMode(p.TLSMode)
 		form.GetFormItem(formIdxTLSMode).(*tview.DropDown).SetCurrentOption(tlsModeIndex(mode))
 		tlsCache = tlsFormValues{CAPath: p.TLSCAPath, CertPath: p.TLSCertPath, KeyPath: p.TLSKeyPath}
@@ -619,17 +745,21 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 			SSHVisible:    p.SSHEnabled,
 			SSH:           sshCache,
 		})
-		testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [gray]Loaded profile '%s'. Press [aqua]Connect[gray] or [yellow]Test Connection[gray].[-]", p.Name)))
+		testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [gray]Loaded %s profile '%s'. Press [aqua]Connect[gray] or [yellow]Test Connection[gray].[-]", eng.DisplayName(), p.Name)))
 	}
 
 	clearForm := func() {
-		form.GetFormItem(0).(*tview.InputField).SetText("")
-		form.GetFormItem(1).(*tview.InputField).SetText("127.0.0.1")
-		form.GetFormItem(2).(*tview.InputField).SetText("3306")
-		form.GetFormItem(3).(*tview.InputField).SetText("root")
-		form.GetFormItem(4).(*tview.InputField).SetText("")
-		form.GetFormItem(5).(*tview.DropDown).SetCurrentOption(0)
-		form.GetFormItem(6).(*tview.Checkbox).SetChecked(false)
+		syncingEngineToggle = true
+		form.GetFormItem(formIdxEngine).(*tview.DropDown).SetCurrentOption(0)
+		syncingEngineToggle = false
+		form.GetFormItem(formIdxName).(*tview.InputField).SetText("")
+		form.GetFormItem(formIdxHost).(*tview.InputField).SetText("127.0.0.1")
+		form.GetFormItem(formIdxPort).(*tview.InputField).SetText("3306")
+		form.GetFormItem(formIdxUser).(*tview.InputField).SetText("root")
+		form.GetFormItem(formIdxPass).(*tview.InputField).SetText("")
+		form.GetFormItem(formIdxDatabase).(*tview.InputField).SetText("")
+		form.GetFormItem(formIdxEnv).(*tview.DropDown).SetCurrentOption(0)
+		form.GetFormItem(formIdxReadOnly).(*tview.Checkbox).SetChecked(false)
 		form.GetFormItem(formIdxTLSMode).(*tview.DropDown).SetCurrentOption(0)
 		tlsCache = tlsFormValues{}
 		sshCache = sshFormValues{}
@@ -661,6 +791,12 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 				envBadge = fmt.Sprintf("[red::b]%s[-::-]", tview.Escape("[PROD]"))
 			}
 
+			eng := dbs.ParseEngine(pCopy.Engine)
+			engBadge := fmt.Sprintf("[aqua::b]%s[-::-]", tview.Escape("["+eng.Badge()+"]"))
+			if eng == dbs.EnginePostgres {
+				engBadge = fmt.Sprintf("[purple::b]%s[-::-]", tview.Escape("["+eng.Badge()+"]"))
+			}
+
 			displayName := pCopy.Name
 			subText := fmt.Sprintf("    %s@%s:%s", pCopy.User, pCopy.Host, pCopy.Port)
 			if displayName == "" {
@@ -669,11 +805,14 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 			} else if displayName == fmt.Sprintf("%s@%s:%s", pCopy.User, pCopy.Host, pCopy.Port) || displayName == pCopy.ID {
 				subText = fmt.Sprintf("    Port: %s │ User: %s", pCopy.Port, pCopy.User)
 			}
+			if pCopy.Database != "" {
+				subText += " │ DB: " + pCopy.Database
+			}
 			if pCopy.SSHEnabled {
 				subText += fmt.Sprintf(" │ ⇄ via %s@%s", pCopy.SSHUser, pCopy.SSHHost)
 			}
 
-			mainText := fmt.Sprintf("  %s %s", envBadge, displayName)
+			mainText := fmt.Sprintf("  %s %s %s", envBadge, engBadge, displayName)
 
 			profileList.AddItem(mainText, subText, 0, func() {
 				populateFormWithProfile(pCopy)
@@ -771,6 +910,10 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 				}
 				ActiveTLSName = transport.TLS.Name()
 				ActiveSocketPath = dbs.NormalizeSocketPath(cfg.SocketPath)
+				ActiveEngine = dbs.ParseEngine(string(cfg.Engine))
+				ActiveDatabase = cfg.Database
+				dbs.AttachTransport(&cfg, transport)
+				ActiveConnectConfig = cfg
 
 				ShowDatabaseList(app, conn)
 			})
@@ -796,7 +939,11 @@ func ShowConnectionForm(app *tview.Application, userArg, passArg, hostArg, portA
 					} else {
 						verStr := ""
 						if version != "" {
-							verStr = fmt.Sprintf(" │ MySQL %s", version)
+							if strings.HasPrefix(strings.ToLower(version), "postgresql") {
+								verStr = " │ " + version
+							} else {
+								verStr = fmt.Sprintf(" │ %s %s", data.Engine.DisplayName(), version)
+							}
 						}
 						testStatusView.SetText(FormatThemeMarkup(fmt.Sprintf(" [lime::b]Connection Successful![-::-] [white]Latency: %dms%s[-]", latency.Milliseconds(), verStr)))
 					}
@@ -1008,7 +1155,11 @@ func ShowDatabaseList(app *tview.Application, db *sql.DB) {
 		})
 	}
 
-	rows, err := db.Query("SHOW DATABASES")
+	dbListQuery := "SHOW DATABASES"
+	if ActiveEngine == dbs.EnginePostgres {
+		dbListQuery = "SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn = true ORDER BY datname"
+	}
+	rows, err := db.Query(dbListQuery)
 	if err != nil {
 		list.AddItem("  Error: "+err.Error(), "", 0, nil)
 	} else {
