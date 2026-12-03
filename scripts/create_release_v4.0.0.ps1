@@ -15,8 +15,10 @@ if (git status --porcelain --untracked-files=no) { Write-Error "Working tree has
 if (git tag --list $TagName) { Write-Error "Tag $TagName already exists."; exit 1 }
 
 # 1. Obtain GitHub token from Git Credential Manager
-$cred = "protocol=https`nhost=github.com" | git credential fill
-$token = ($cred | Where-Object { $_ -match '^password=(.+)$' } | ForEach-Object { $Matches[1] })
+# Windows PowerShell mangles stdin piped to git, so let Git for Windows' sh do the piping.
+$gitSh = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "bin\sh.exe"
+$cred = & $gitSh -c "printf 'protocol=https\nhost=github.com\n\n' | git credential fill"
+$token = ($cred | Where-Object { $_ -match '^password=(.+)$' } | ForEach-Object { $Matches[1].Trim() })
 
 if (-not $token) {
     Write-Error "Failed to retrieve GitHub authentication token from Git Credential Manager."

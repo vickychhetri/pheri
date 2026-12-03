@@ -3,8 +3,10 @@ param(
     [string]$Repo = "vickychhetri/pheri"
 )
 
-$cred = "protocol=https`nhost=github.com" | git credential fill
-$token = ($cred | Where-Object { $_ -match '^password=(.+)$' } | ForEach-Object { $Matches[1] })
+# Windows PowerShell mangles stdin piped to git, so let Git for Windows' sh do the piping.
+$gitSh = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "bin\sh.exe"
+$cred = & $gitSh -c "printf 'protocol=https\nhost=github.com\n\n' | git credential fill"
+$token = ($cred | Where-Object { $_ -match '^password=(.+)$' } | ForEach-Object { $Matches[1].Trim() })
 
 $headers = @{
     "Authorization" = "Bearer $token"
