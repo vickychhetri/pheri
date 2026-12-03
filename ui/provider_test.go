@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"database/sql/driver"
 	"mysql-tui/dbs"
 	"strings"
 	"testing"
@@ -260,4 +262,55 @@ func TestValidateInsertValue_PostgresNumericTypes(t *testing.T) {
 		t.Errorf("empty float8 should fail validation")
 	}
 }
+
+func TestListSchemasAndObjects_PostgresSQLSafety(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+
+	db := newFakeSQLDB(t,
+		fakeQueryResult{
+			match: "FROM pg_catalog.pg_namespace",
+			cols:  []string{"nspname"},
+			rows:  [][]driver.Value{{"public"}, {"analytics"}, {"billing"}},
+		},
+		fakeQueryResult{
+			match: "AS catalog_objects",
+			cols:  []string{"schema_name", "obj_name", "obj_type"},
+			rows: [][]driver.Value{
+				{"public", "users", "TABLE"},
+				{"analytics", "mv_daily", "MATVIEW"},
+			},
+		},
+		fakeQueryResult{
+			match: "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY",
+			cols:  []string{"attname"},
+			rows:  [][]driver.Value{{"tenant_id"}, {"id"}},
+		},
+	)
+
+	schemas, err := listSchemas(context.Background(), db)
+	if err != nil {
+		t.Fatalf("listSchemas failed: %v", err)
+	}
+	if len(schemas) != 3 || schemas[0] != "public" || schemas[1] != "analytics" {
+		t.Errorf("unexpected schemas: %v", schemas)
+	}
+
+	objs, err := listSchemaObjects(context.Background(), db, "appdb")
+	if err != nil {
+		t.Fatalf("listSchemaObjects failed: %v", err)
+	}
+	if len(objs) != 2 || objs[0].Schema != "public" || objs[1].Type != "MATVIEW" {
+		t.Errorf("unexpected objects: %#v", objs)
+	}
+
+	pks, err := fetchPrimaryKeyColumns(context.Background(), db, "appdb", "public", "orders")
+	if err != nil {
+		t.Fatalf("fetchPrimaryKeyColumns failed: %v", err)
+	}
+	if len(pks) != 2 || pks[0] != "tenant_id" || pks[1] != "id" {
+		t.Errorf("unexpected composite PK order: %v", pks)
+	}
+}
+
 

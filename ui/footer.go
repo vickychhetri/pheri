@@ -555,6 +555,12 @@ func focusNextPanel(app *tview.Application) {
 	}
 	f := app.GetFocus()
 	if f == nil || f == dataTable {
+		if schemaList != nil {
+			app.SetFocus(schemaList)
+		} else if tableList != nil {
+			app.SetFocus(tableList)
+		}
+	} else if f == schemaList {
 		if tableList != nil {
 			app.SetFocus(tableList)
 		}

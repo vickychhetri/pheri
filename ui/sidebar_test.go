@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"mysql-tui/dbs"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ func saveUIGlobals(t *testing.T) {
 	sTable, sTableList, sSearch, sScreen := dataTable, tableList, SchemaSearchInput, ActiveScreen
 	sResults := resultsContainer
 	sEngine, sActiveDB, sConnectCfg, sGridSchema := ActiveEngine, ActiveDatabase, ActiveConnectConfig, activeGridSchema
+	sSchemaList, sAllSchemas, sSchemaFilter := schemaList, allSchemas, activeSchemaFilter
 	t.Cleanup(func() {
 		dataBaseList, allDatabases = sDBList, sAllDBs
 		mainFlex, mainLeftPanel, mainCenterPanel, isSidebarCollapsed = sFlex, sLeft, sCenter, sCollapsed
@@ -25,6 +27,7 @@ func saveUIGlobals(t *testing.T) {
 		dataTable, tableList, SchemaSearchInput, ActiveScreen = sTable, sTableList, sSearch, sScreen
 		resultsContainer = sResults
 		ActiveEngine, ActiveDatabase, ActiveConnectConfig, activeGridSchema = sEngine, sActiveDB, sConnectCfg, sGridSchema
+		schemaList, allSchemas, activeSchemaFilter = sSchemaList, sAllSchemas, sSchemaFilter
 		isQueryRunning.Store(false)
 	})
 }
@@ -150,3 +153,53 @@ func TestToggleSidebarVisibility(t *testing.T) {
 		}
 	})
 }
+
+func TestFilterTableList_PostgresSchemaFilter(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	app := tview.NewApplication()
+	list := tview.NewList()
+	qb := tview.NewTextArea()
+	tbl := tview.NewTable()
+
+	pgObjs := []DBObject{
+		{Schema: "public", Name: "users", Type: "TABLE"},
+		{Schema: "analytics", Name: "events", Type: "TABLE"},
+		{Schema: "analytics", Name: "mv_kpis", Type: "MATVIEW"},
+		{Schema: "billing", Name: "calc_tax", Type: "FUNCTION"},
+	}
+
+	// 1. Scoped to analytics schema: shows clean object names inside analytics only
+	activeSchemaFilter = "analytics"
+	filterTableList("", pgObjs, list, qb, tbl, app, nil, "appdb")
+	if list.GetItemCount() != 2 {
+		t.Fatalf("analytics schema count = %d, want 2", list.GetItemCount())
+	}
+	first, _ := list.GetItemText(0)
+	if !strings.Contains(first, "events") || strings.Contains(first, "analytics.") {
+		t.Errorf("expected plain object name inside single-schema view, got %q", first)
+	}
+
+	// 2. All schemas mode: shows schema-qualified names
+	activeSchemaFilter = ""
+	filterTableList("", pgObjs, list, qb, tbl, app, nil, "appdb")
+	if list.GetItemCount() != 4 {
+		t.Fatalf("all schemas count = %d, want 4", list.GetItemCount())
+	}
+	second, _ := list.GetItemText(1)
+	if !strings.Contains(second, "analytics.events") {
+		t.Errorf("expected schema-qualified name in All Schemas mode, got %q", second)
+	}
+
+	// 3. Explicit schema: prefix bypasses activeSchemaFilter
+	activeSchemaFilter = "public"
+	filterTableList("schema:billing", pgObjs, list, qb, tbl, app, nil, "appdb")
+	if list.GetItemCount() != 1 {
+		t.Fatalf("schema:billing count = %d, want 1", list.GetItemCount())
+	}
+	billTxt, _ := list.GetItemText(0)
+	if !strings.Contains(billTxt, "billing.calc_tax") {
+		t.Errorf("expected billing.calc_tax, got %q", billTxt)
+	}
+}
+
