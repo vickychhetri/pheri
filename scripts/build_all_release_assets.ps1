@@ -10,32 +10,40 @@ if (Test-Path "$PSScriptRoot\..\.tools\go\bin\go.exe") {
 $buildDir = Resolve-Path "$PSScriptRoot\..\build"
 $rootDir = Resolve-Path "$PSScriptRoot\.."
 
+# Build from the repo root so Go resolves this checkout's module (not the caller's directory),
+# and stop on failure: native commands don't trigger $ErrorActionPreference.
+Set-Location $rootDir
+function Invoke-GoBuild($output) {
+    & $go build -ldflags="-s -w" -o $output .
+    if ($LASTEXITCODE -ne 0) { throw "go build failed for $output ($env:GOOS/$env:GOARCH)" }
+}
+
 Write-Host "Compiling all cross-platform targets using $go..." -ForegroundColor Cyan
 
 # 1. Windows AMD64
 Write-Host "Building Windows AMD64..." -ForegroundColor Yellow
 $env:GOOS = "windows"
 $env:GOARCH = "amd64"
-& $go build -ldflags="-s -w" -o (Join-Path $rootDir "pheri.exe") (Join-Path $rootDir "main.go")
-& $go build -ldflags="-s -w" -o (Join-Path $buildDir "pheri-windows-amd64.exe") (Join-Path $rootDir "main.go")
+Invoke-GoBuild (Join-Path $rootDir "pheri.exe")
+Invoke-GoBuild (Join-Path $buildDir "pheri-windows-amd64.exe")
 
 # 2. Windows ARM64
 Write-Host "Building Windows ARM64..." -ForegroundColor Yellow
 $env:GOOS = "windows"
 $env:GOARCH = "arm64"
-& $go build -ldflags="-s -w" -o (Join-Path $buildDir "pheri-windows-arm64.exe") (Join-Path $rootDir "main.go")
+Invoke-GoBuild (Join-Path $buildDir "pheri-windows-arm64.exe")
 
 # 3. Linux AMD64
 Write-Host "Building Linux AMD64..." -ForegroundColor Yellow
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
-& $go build -ldflags="-s -w" -o (Join-Path $buildDir "pheri-linux-amd64") (Join-Path $rootDir "main.go")
+Invoke-GoBuild (Join-Path $buildDir "pheri-linux-amd64")
 
 # 4. Linux ARM64
 Write-Host "Building Linux ARM64..." -ForegroundColor Yellow
 $env:GOOS = "linux"
 $env:GOARCH = "arm64"
-& $go build -ldflags="-s -w" -o (Join-Path $buildDir "pheri-linux-arm64") (Join-Path $rootDir "main.go")
+Invoke-GoBuild (Join-Path $buildDir "pheri-linux-arm64")
 
 # Reset environment variables
 $env:GOOS = ""

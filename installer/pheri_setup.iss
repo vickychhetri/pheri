@@ -1,6 +1,6 @@
 [Setup]
 AppName=Pheri Database Manager
-AppVersion=3.3.0
+AppVersion=4.0.0
 AppPublisher=Vicky Chhetri
 AppPublisherURL=https://github.com/vickychhetri/pheri
 DefaultDirName={autopf}\Pheri
