@@ -20,7 +20,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-02"
-        Status = "Completed"
+        Status = "Done"
         Priority = "P0 - Critical"
         Phase = "Phase 1: Core Reliability"
         Category = "Core Engine"
@@ -33,7 +33,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-03"
-        Status = "Completed"
+        Status = "Done"
         Priority = "P0 - Critical"
         Phase = "Phase 1: Core Reliability"
         Category = "Data Grid"
@@ -46,7 +46,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-04"
-        Status = "Completed"
+        Status = "Done"
         Priority = "P0 - Critical"
         Phase = "Phase 1: Core Reliability"
         Category = "Core Engine"
@@ -59,7 +59,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-05"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P0 - Critical"
         Phase = "Phase 1: Core Reliability"
         Category = "Connection"
@@ -72,7 +72,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-06"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P0 - Critical"
         Phase = "Phase 1: Core Reliability"
         Category = "Connection"
@@ -85,7 +85,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-07"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 1: Core Reliability"
         Category = "Security"
@@ -98,7 +98,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-08"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Transactions"
@@ -111,7 +111,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-09"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Transactions"
@@ -124,7 +124,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-10"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Transactions"
@@ -137,7 +137,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-11"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Data Grid"
@@ -150,7 +150,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-12"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Data Grid"
@@ -163,7 +163,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-13"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Data Grid"
@@ -176,7 +176,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-14"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Data Grid"
@@ -189,7 +189,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-15"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 2: Transactions & CRUD"
         Category = "Data Grid"
@@ -215,7 +215,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-17"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 3: Editor Superpowers"
         Category = "SQL Editor"
@@ -241,7 +241,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-19"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 3: Editor Superpowers"
         Category = "SQL Editor"
@@ -254,7 +254,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-20"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P1 - High"
         Phase = "Phase 4: Security & Connectivity"
         Category = "Connectivity"
@@ -267,7 +267,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-21"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 4: Security & Connectivity"
         Category = "Security"
