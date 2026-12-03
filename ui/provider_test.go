@@ -245,3 +245,19 @@ func TestFormatRowAsSQLInsert_Postgres(t *testing.T) {
 		t.Errorf("FormatRowAsSQLInsert = %q, want %q", got, want)
 	}
 }
+
+func TestValidateInsertValue_PostgresNumericTypes(t *testing.T) {
+	if err := ValidateInsertValue(TableColumnMeta{Name: "cnt", DataType: "int4", ColumnType: "integer"}, InsertFieldValue{Text: "42"}); err != nil {
+		t.Errorf("valid int4 rejected: %v", err)
+	}
+	if err := ValidateInsertValue(TableColumnMeta{Name: "cnt", DataType: "int8", ColumnType: "bigint"}, InsertFieldValue{Text: "abc"}); err == nil {
+		t.Errorf("invalid int8 should fail validation")
+	}
+	if err := ValidateInsertValue(TableColumnMeta{Name: "ratio", DataType: "double precision", ColumnType: "double precision"}, InsertFieldValue{Text: "3.14"}); err != nil {
+		t.Errorf("valid double precision rejected: %v", err)
+	}
+	if err := ValidateInsertValue(TableColumnMeta{Name: "ratio", DataType: "float8", ColumnType: "double precision"}, InsertFieldValue{ExplicitEmpty: true}); err == nil {
+		t.Errorf("empty float8 should fail validation")
+	}
+}
+

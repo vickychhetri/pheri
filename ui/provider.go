@@ -374,7 +374,7 @@ func fetchTableColumnsForEngine(ctx context.Context, db *sql.DB, dbName, schemaN
 		query := `
 			SELECT
 				a.attname,
-				c.data_type,
+				COALESCE(c.data_type, pg_catalog.format_type(a.atttypid, -1)),
 				pg_catalog.format_type(a.atttypid, a.atttypmod),
 				c.is_nullable,
 				c.column_default,

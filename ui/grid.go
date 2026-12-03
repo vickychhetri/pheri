@@ -30,13 +30,20 @@ var (
 	pkCacheMutex sync.RWMutex
 )
 
+// ClearPrimaryKeyCache clears cached primary key metadata (called on DB switch or tests).
+func ClearPrimaryKeyCache() {
+	pkCacheMutex.Lock()
+	pkCache = make(map[string][]string)
+	pkCacheMutex.Unlock()
+}
+
 // GetPrimaryKeyColumns dynamically fetches and caches primary key column names
 func GetPrimaryKeyColumns(db *sql.DB, dbName, tableName string) ([]string, error) {
 	if db == nil || dbName == "" || tableName == "" {
 		return nil, nil
 	}
 
-	cacheKey := string(activeEngine()) + ":" + activeTableQualifier(dbName, activeGridSchema) + "." + tableName
+	cacheKey := string(activeEngine()) + ":" + dbName + "." + activeTableQualifier(dbName, activeGridSchema) + "." + tableName
 	pkCacheMutex.RLock()
 	if cols, ok := pkCache[cacheKey]; ok {
 		pkCacheMutex.RUnlock()
@@ -132,7 +139,7 @@ func renderQueryResult(app *tview.Application, res *QueryResult, table *tview.Ta
 		table.SetTitle(titleStr).SetTitleAlign(tview.AlignLeft).SetBorder(true)
 		var threadInfo string
 		if res.ServerThread > 0 {
-			threadInfo = fmt.Sprintf(" [gray](MySQL Thread %d killed on server)[-]", res.ServerThread)
+			threadInfo = fmt.Sprintf(" [gray](%s PID/Thread %d canceled on server)[-]", activeEngine().DisplayName(), res.ServerThread)
 		}
 		table.SetCell(0, 0, tview.NewTableCell(fmt.Sprintf("[yellow::b]Query execution canceled by user (Ctrl+C / Esc) [white](aborted after %s)[-::-]%s", res.Duration.Round(time.Millisecond), threadInfo)).
 			SetAlign(tview.AlignCenter).

@@ -200,6 +200,11 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 	loadIcon := " Load "
 	exitIcon := " Exit "
 
+	// Cancel running queries before potentially replacing the underlying pool
+	if isQueryRunning.Load() {
+		CancelActiveQuery()
+	}
+
 	// Use selected DB (MySQL runs USE <db>; PostgreSQL opens a pool to dbName)
 	nextDB, err := switchActiveDatabase(db, dbName)
 	if err != nil {
@@ -212,10 +217,16 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		app.SetRoot(modal, true)
 		return
 	}
+	if nextDB != db {
+		ResetTransactionState()
+	}
 	db = nextDB
 	activeGridDB = db
 	activeGridDBName = dbName
 	activeGridSchema = ""
+	ClearPrimaryKeyCache()
+	ClearForeignKeyCache()
+	ClearNavHistory()
 	ActiveLoginDB = db
 	ActiveScreen = "browser"
 

@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -1155,20 +1156,11 @@ func ShowDatabaseList(app *tview.Application, db *sql.DB) {
 		})
 	}
 
-	dbListQuery := "SHOW DATABASES"
-	if ActiveEngine == dbs.EnginePostgres {
-		dbListQuery = "SELECT datname FROM pg_database WHERE datistemplate = false AND datallowconn = true ORDER BY datname"
-	}
-	rows, err := db.Query(dbListQuery)
+	fetchedDBs, err := listDatabases(context.Background(), db)
 	if err != nil {
 		list.AddItem("  Error: "+err.Error(), "", 0, nil)
 	} else {
-		defer rows.Close()
-		var dbName string
-		for rows.Next() {
-			rows.Scan(&dbName)
-			dbNames = append(dbNames, dbName)
-		}
+		dbNames = fetchedDBs
 		filtered("")
 	}
 

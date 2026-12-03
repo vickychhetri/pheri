@@ -354,6 +354,9 @@ func exportAllObjects(outputFile string, progressChan chan string, dbName string
 					for i, col := range cols {
 						colName := eng.QuoteIdentifier(col.Name())
 						colType := schemaddl.MapSQLType(col.DatabaseTypeName())
+						if isPG {
+							colType = schemaddl.MapPostgresType(col.DatabaseTypeName())
+						}
 						nullable, _ := col.Nullable()
 						nullStr := "NOT NULL"
 						if nullable {
