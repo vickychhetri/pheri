@@ -7,11 +7,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"github.com/atotto/clipboard"
 	"github.com/rivo/tview"
-	"io/fs"
 	"log"
 	"mysql-tui/dbs"
 	"mysql-tui/ui/schemaddl"
@@ -520,144 +518,12 @@ func exportAllObjects(outputFile string, progressChan chan string, dbName string
 	close(progressChan)
 }
 
-func showExportResultsModal(app *tview.Application, table *tview.Table) {
-	if table.GetRowCount() <= 1 {
-		showErrorModal(app, mainFlex, "No data rows available to export.")
-		return
-	}
-
-	form := tview.NewForm()
-	filePathInput := tview.NewInputField().
-		SetLabel("File Path: ").
-		SetText("export_result.csv").
-		SetFieldWidth(30)
-
-	formatDropdown := tview.NewDropDown().
-		SetLabel("Format: ").
-		SetOptions([]string{"Full Database SQL Dump (.sql)", "Result Grid CSV (.csv)", "Result Grid JSON (.json)"}, nil).
-		SetCurrentOption(0)
-
-	form.AddFormItem(filePathInput)
-	form.AddFormItem(formatDropdown)
-
-	form.AddButton("Export", func() {
-		filePath := filePathInput.GetText()
-		_, formatOpt := formatDropdown.GetCurrentOption()
-
-		if strings.Contains(formatOpt, "SQL") {
-			if activeGridDB != nil && activeGridDBName != "" {
-				ShowExportWizardModal(app, activeGridDB, activeGridDBName)
-			} else {
-				showErrorModal(app, mainFlex, "No active database connection found for SQL export.")
-			}
-			return
-		}
-
-		if filePath == "" {
-			showErrorModal(app, mainFlex, "File path cannot be empty.")
-			return
-		}
-
-		cols := table.GetColumnCount()
-		rows := table.GetRowCount()
-
-		f, err := os.Create(filePath)
-		if err != nil {
-			showErrorModal(app, mainFlex, "Failed to create file: "+err.Error())
-			return
-		}
-		defer f.Close()
-
-		if formatOpt == "CSV" {
-			var lines []string
-			var headers []string
-			for c := 0; c < cols; c++ {
-				headers = append(headers, fmt.Sprintf("%q", util.StripFormatting(table.GetCell(0, c).Text)))
-			}
-			lines = append(lines, strings.Join(headers, ","))
-
-			for r := 1; r < rows; r++ {
-				var rowVals []string
-				for c := 0; c < cols; c++ {
-					colHeader := util.StripFormatting(table.GetCell(0, c).Text)
-					gc := GetGridCellFromTableCell(table.GetCell(r, c), colHeader)
-					val := gc.ExportValue("")
-					rowVals = append(rowVals, fmt.Sprintf("%q", val))
-				}
-				lines = append(lines, strings.Join(rowVals, ","))
-			}
-			f.WriteString(strings.Join(lines, "\n") + "\n")
-		} else {
-			var jsonRows []map[string]interface{}
-			for r := 1; r < rows; r++ {
-				rowMap := make(map[string]interface{})
-				for c := 0; c < cols; c++ {
-					header := util.StripFormatting(table.GetCell(0, c).Text)
-					gc := GetGridCellFromTableCell(table.GetCell(r, c), header)
-					if gc.IsNull() {
-						rowMap[header] = nil
-					} else {
-						rowMap[header] = gc.Value()
-					}
-				}
-				jsonRows = append(jsonRows, rowMap)
-			}
-			data, _ := json.MarshalIndent(jsonRows, "", "  ")
-			f.Write(data)
-		}
-
-		modal := tview.NewModal().
-			SetText(fmt.Sprintf("Exported %d rows to %s successfully!", rows-1, filePath)).
-			AddButtons([]string{"OK"}).
-			SetDoneFunc(func(i int, label string) {
-				layout := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(layout, true)
-				util.SetFocusWithBorder(app, table)
-			})
-		app.SetRoot(modal, true)
-	})
-
-	form.AddButton("Cancel", func() {
-		layout := CreateLayoutWithFooter(app, mainFlex)
-		app.SetRoot(layout, true)
-		util.SetFocusWithBorder(app, table)
-	})
-
-	form.SetBorder(true).SetTitle(" Export Grid Data ").SetTitleAlign(tview.AlignCenter)
-
-	flex := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(nil, 0, 1, false).
-		AddItem(form, 11, 1, true).
-		AddItem(nil, 0, 1, false)
-
-	app.SetRoot(flex, true).SetFocus(form)
-}
-
-func listFilesWithExtensions(dir string, exts []string) ([]string, error) {
-	var matched []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			for _, ext := range exts {
-				if strings.HasSuffix(d.Name(), ext) {
-					matched = append(matched, path)
-				}
-			}
-		}
-		return nil
-	})
-	return matched, err
-}
-
 // Browse files in a directory
 func fileBrowser(button2 *tview.Button, currentDir string, app *tview.Application, queryBox *tview.TextArea, returnTo tview.Primitive) {
 	list := tview.NewList().ShowSecondaryText(true)
 
-	// Go up
-	if currentDir != "/" {
-		parent := filepath.Dir(currentDir)
+	// Go up (filepath.Dir of a root returns the root itself, e.g. "/" or `C:\`)
+	if parent := filepath.Dir(currentDir); parent != currentDir {
 		list.AddItem("[::b]<..>", "Go up a directory", 'u', func() {
 			fileBrowser(button2, parent, app, queryBox, returnTo)
 		})
@@ -700,6 +566,8 @@ func fileBrowser(button2 *tview.Button, currentDir string, app *tview.Applicatio
 			list.AddItem(fmt.Sprintf("[green]%s", name), meta, 0, func(p string) func() {
 				return func() {
 					content, err := os.ReadFile(p)
+					// SetRoot moves focus to the root, so it must run before focusing the editor.
+					app.SetRoot(returnTo, true)
 					if err != nil {
 						log.Printf("Failed to read file: %v", err)
 					} else {
@@ -710,7 +578,6 @@ func fileBrowser(button2 *tview.Button, currentDir string, app *tview.Applicatio
 							app.SetFocus(queryBox)
 						}
 					}
-					app.SetRoot(returnTo, true)
 				}
 			}(fullPath))
 		}

@@ -72,7 +72,6 @@ pheri/
 │   ├── grid.go           # Result grid: rendering, pagination, sorting, FK jumps, inline cell editing
 │   ├── sidebar.go        # Object tree filtering/search and sidebar collapse
 │   ├── export_full.go    # Full-database / object export and the file browser
-│   ├── editor_suggest.go # SQL templates and keyword suggestions
 │   ├── explain.go        # EXPLAIN analyzer and index advisor
 │   ├── modals.go         # Shared error, schema-inspector and help modals
 │   ├── input_capture.go  # Global keyboard shortcuts
@@ -119,7 +118,7 @@ pheri/
   - **`batch_results.go`**: multi-statement batches and the tabbed result bar.
   - **`grid.go`**: result rendering, pagination (100 rows per page), column sorting, foreign-key jumps, inline cell editing with primary key resolution.
   - **`sidebar.go`**: object tree filtering (`db:`, `table:` prefixes) and sidebar collapse.
-  - **`export_full.go`**, **`editor_suggest.go`**, **`explain.go`**, **`modals.go`**, **`input_capture.go`**: export, editor suggestions, EXPLAIN, shared modals, global shortcuts.
+  - **`export_full.go`**, **`explain.go`**, **`modals.go`**, **`input_capture.go`**: export and the file browser, EXPLAIN, shared modals, global shortcuts.
 - **`schemaddl/`** (subpackage): reads table/view/routine/trigger/event DDL and builds `CREATE` statements. It must not import `tview`, `tcell` or `ui` (enforced by `TestNoUIDependencies`). Moving the remaining files into subpackages such as `ui/grid` first needs the shared globals moved into an explicit state struct (PHERI-27).
 - **`sqleditor.go`**: A bespoke multi-line SQL editor built on `tview.TextView`. Runs a custom lexer/tokenizer on each keystroke to produce styled terminal markup, maintains cursor blink via `time.Ticker`, implements auto-closing quotes/brackets, and supports autocompletion (`Ctrl+T`) and snippet selection (`Ctrl+S`).
 - **`export.go`**: Implements both a multi-threaded parallel export engine utilizing `runtime.NumCPU()` worker goroutines and an interactive selective export wizard supporting `.sql.gz`, `.sql`, CSV, and JSON.
@@ -202,6 +201,6 @@ To prevent accidental data loss in production environments, Pheri implements a m
    - Dirty transaction guards intercept database switching (`UseDatabase`) and application exit (`:quit`, `exitButton`), prompting the operator to commit, rollback, or cancel before proceeding.
 4. **Explicit Transaction Controls & Visual Toolbar (`PHERI-09`)**:
    - The query workspace toolbar features dynamic `[ Commit (N) ]` and `[ Rollback (N) ]` buttons that light up and reflect pending mutation counts in real time.
-   - Operators can commit immediately via `F10` (or `Ctrl+Enter` when focused outside the query editor) and rollback via `Shift+F10` or `Alt+Backspace`.
+   - Operators can commit immediately via `F10` (or `Ctrl+Enter` when focused outside the query editor) and rollback via `Shift+F10` (or `:rollback`).
    - The Transaction Review Modal (`:review`, `:tx`, `:audit`) provides an audit trail of all uncommitted mutations with exact timestamps, sources (`SQL Editor` vs `Grid Cell Edit`), and SQL statements.
    - Performing a rollback automatically re-executes the active grid query so operators visually see reverted rows.

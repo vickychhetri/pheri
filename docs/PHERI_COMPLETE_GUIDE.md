@@ -257,12 +257,8 @@ Developers can edit database values directly without writing manual `UPDATE` sta
 ### Cell Inspector (`ShowCellInspectorModal`)
 Highlight any cell and press `i` to view long strings, formatted JSON structures, or binary BLOB hex representations in a dedicated dialog. Press `c` to copy the content to the clipboard.
 
-### Result Set Export (`Ctrl+E`)
-Export the active grid rows to:
-- CSV (`.csv`)
-- JSON (`.json`)
-- Markdown Table (`.md`)
-- SQL Insert Statements (`.sql`)
+### Exporting from the Grid (`Ctrl+E`)
+`Ctrl+E` opens the Selective Export Wizard: choose tables and views of the active database and export them to `.sql.gz`, `.sql`, CSV or JSON. To copy a single row as JSON, TSV or an `INSERT` statement, use `Ctrl+Shift+C`.
 
 ---
 
