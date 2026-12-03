@@ -420,6 +420,21 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		commitButton := tview.NewButton(" Commit ")
 		commitButton.SetBorderPadding(0, 0, 1, 1)
 
+		formatButton := tview.NewButton(" Format ").SetSelectedFunc(func() {
+			if activeSQLEditor == nil {
+				return
+			}
+			if activeSQLEditor.Format() {
+				updateFooterText("SQL formatted and keywords normalized!")
+			} else {
+				updateFooterText("SQL query is empty. Nothing to format.")
+			}
+			if activeSQLEditor.Editor != nil {
+				app.SetFocus(activeSQLEditor.Editor)
+			}
+		})
+		formatButton.SetBorderPadding(0, 0, 1, 1)
+
 		rollbackButton := tview.NewButton(" Rollback ")
 		rollbackButton.SetBorderPadding(0, 0, 1, 1)
 
@@ -496,6 +511,24 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				return nil
 			}
 			if event.Key() == tcell.KeyTab {
+				app.SetFocus(formatButton)
+				return nil
+			}
+			return event
+		})
+
+		formatButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+			if event.Key() == tcell.KeyEscape {
+				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
+					app.SetFocus(activeSQLEditor.Editor)
+				}
+				return nil
+			}
+			if event.Key() == tcell.KeyBacktab {
+				app.SetFocus(runButton)
+				return nil
+			}
+			if event.Key() == tcell.KeyTab {
 				app.SetFocus(commitButton)
 				return nil
 			}
@@ -510,7 +543,7 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				return nil
 			}
 			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(runButton)
+				app.SetFocus(formatButton)
 				return nil
 			}
 			if event.Key() == tcell.KeyTab {
@@ -607,6 +640,8 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 			AddItem(activeSQLEditor.Container, 0, 1, true).
 			AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
 				AddItem(runButton, 10, 0, false).
+				AddItem(nil, 1, 0, false).
+				AddItem(formatButton, 10, 0, false).
 				AddItem(nil, 1, 0, false).
 				AddItem(commitButton, 12, 0, false).
 				AddItem(nil, 1, 0, false).

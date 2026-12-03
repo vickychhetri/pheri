@@ -305,6 +305,15 @@ func (s *SQLEditor) handleInput(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 
+	if event.Key() == tcell.KeyRune && (event.Rune() == 'f' || event.Rune() == 'F') && (event.Modifiers()&tcell.ModAlt != 0) {
+		if s.Format() {
+			updateFooterText("SQL formatted and keywords normalized!")
+		} else {
+			updateFooterText("SQL query is empty. Nothing to format.")
+		}
+		return nil
+	}
+
 	if (event.Key() == tcell.KeyEnter && (event.Modifiers()&tcell.ModCtrl != 0)) || event.Key() == tcell.KeyCtrlJ {
 		if !IsAutoCommitMode() && GetUncommittedTxCount() > 0 && strings.TrimSpace(s.GetText()) == "" {
 			if count, err := CommitActiveTx(s.App); err == nil && count > 0 {
@@ -455,6 +464,27 @@ func (s *SQLEditor) SetText(newText string) {
 	if s.TextArea != nil {
 		s.TextArea.SetText(newText, true)
 	}
+}
+
+// Format formats either the currently highlighted selection or the entire SQL query in place.
+// Returns true if non-empty SQL was formatted.
+func (s *SQLEditor) Format() bool {
+	if s == nil || s.TextArea == nil {
+		return false
+	}
+	if s.TextArea.HasSelection() {
+		sel, start, end := s.TextArea.GetSelection()
+		if strings.TrimSpace(sel) != "" {
+			s.TextArea.Replace(start, end, FormatSQLQuery(sel))
+			return true
+		}
+	}
+	raw := s.GetText()
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	s.SetText(FormatSQLQuery(raw))
+	return true
 }
 
 // Clear empties the editor.
