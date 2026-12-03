@@ -376,6 +376,92 @@ SSL / TLS works **together with the SSH tunnel** (section 4b): tick both and the
 
 ---
 
+## 4d. Connecting Through a Unix Socket (Local)
+
+> **In one sentence:** if MySQL runs on the same Linux or macOS machine as Pheri, tick **Use Unix Socket (Local)** and type the path to its `.sock` file instead of using Host and Port.
+
+### Do I need this?
+You need it if **any** of these are true:
+- MySQL runs on the **same machine** as Pheri and you want the fastest, lowest-overhead connection.
+- Connecting to `127.0.0.1:3306` gives **Connection Refused**, but typing `mysql -u root -p` in the same terminal works. That usually means the server has networking disabled (`skip-networking`) and only listens on its socket.
+- Your administrator gave you a path ending in `.sock` rather than a host and port.
+- You are connecting to a MySQL container that shares its socket through a mounted volume.
+
+You **don't** need it for any remote database, and it is **not available on Windows**: MySQL for Windows uses *named pipes*, which Pheri cannot use. On Windows, connect over TCP to `127.0.0.1`.
+
+### How it works (the simple picture)
+```
+  Over the network:  Pheri  ──TCP──▶  127.0.0.1:3306  ──▶  MySQL
+  Over the socket:   Pheri  ──────▶  /var/run/mysqld/mysqld.sock  ──▶  MySQL
+                              (no network involved at all)
+```
+A socket is a special file that programs on the same machine use to talk to each other. Because nothing goes through the network stack, there is no port, no firewall and no TLS to configure.
+
+### Step-by-step
+
+**Step 1: Fill in the login details.** Only **User** and **Password** matter. **Host / IP** and **Port** are ignored once the socket is enabled, so you can leave them at their defaults.
+
+**Step 2: Tick `Use Unix Socket (Local)`.** Move down to it with ↓ or Tab, then press **Space** or **Enter**. One new box appears.
+
+**Step 3: Enter the socket path.**
+
+| Box | What to type | Example |
+| :--- | :--- | :--- |
+| Socket Path | The full path to the server's socket file | `/var/run/mysqld/mysqld.sock` |
+
+**Step 4: Test, save, connect.** Press **Test Ping**, then **Save Profile**, then **Connect**.
+
+### Where is my socket file?
+
+| System | Usual path |
+| :--- | :--- |
+| Debian, Ubuntu | `/var/run/mysqld/mysqld.sock` |
+| RHEL, Fedora, CentOS, Rocky | `/var/lib/mysql/mysql.sock` |
+| MySQL tarball installs, some Docker images | `/tmp/mysql.sock` |
+| macOS (Homebrew) | `/opt/homebrew/var/run/mysql.sock` |
+| MariaDB (varies) | `/var/run/mysqld/mysqld.sock` or `/var/lib/mysql/mysql.sock` |
+
+Not sure? Ask the server:
+```bash
+mysqladmin variables | grep '^| socket'
+# or, inside the mysql client:
+#   SHOW VARIABLES LIKE 'socket';
+```
+
+> 💡 Press **F1** on the login screen at any time for the same guide inside Pheri.
+
+### Something went wrong? Read the message title
+
+| Message you see | What it means | What to do |
+| :--- | :--- | :--- |
+| **Socket File Not Found** | There is no file at that path. | Check the table above, and make sure MySQL is actually running on **this** machine (`systemctl status mysql`). On Windows, use TCP instead. |
+| **Not a Socket File** | The path points at a normal file or a directory. | You may have typed a config file (`my.cnf`) or a directory. Use the full path to the `.sock` file itself. |
+| **Socket Permission Denied** | The socket exists but your user may not use it. | Ask your administrator to add your user to the group that owns the socket (often `mysql`), or connect over TCP. |
+| **Authentication Failed** (Access denied) | The socket works; the login is wrong. | MySQL treats socket logins as coming from `localhost`, which can have different grants than a network login. Check the User and Password. |
+
+### Using a socket together with an SSH tunnel
+You can tick both. When the SSH tunnel is on, the **Socket Path is resolved on the gateway machine**, not on your computer. That is a neat way to reach a database that listens only on its socket on a remote server, without opening any port for it.
+
+### Is it safe?
+- **Yes.** The connection never leaves the machine, so there is nothing on the network to intercept. That is also why SSL/TLS is unnecessary here, though Pheri will not stop you combining them.
+- **Nothing extra is stored.** Only the socket path is saved in your profile; it is not a secret.
+- **Export and import use the same socket** as your main session.
+
+### For admins: what's stored in the profile
+```json
+{
+  "id": "root@unix(/var/run/mysqld/mysqld.sock)",
+  "host": "127.0.0.1",
+  "port": "3306",
+  "user": "root",
+  "socket_enabled": true,
+  "socket_path": "/var/run/mysqld/mysqld.sock"
+}
+```
+The profile `id` is built from the socket path rather than Host/Port, so a socket profile and a TCP profile for the same user and host do not overwrite each other. Profiles without these fields (older Pheri versions) load with the socket off.
+
+---
+
 ## 5. Environment Tags & Read-Only Safeguards
 
 Pheri provides visual and functional safeguards to prevent operational mistakes when working with critical databases:

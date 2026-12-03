@@ -190,8 +190,12 @@ func OpenSSHTunnel(ctx context.Context, cfg SSHConfig, timeout time.Duration) (*
 	return t, nil
 }
 
-// DialContext opens a TCP connection to addr from the bastion side of the tunnel.
+// DialContext opens a connection to addr from the bastion side of the tunnel. An absolute
+// path is dialled as a Unix domain socket on the bastion (PHERI-22); anything else as TCP.
 func (t *SSHTunnel) DialContext(ctx context.Context, addr string) (net.Conn, error) {
+	if strings.HasPrefix(addr, "/") {
+		return t.client.DialContext(ctx, "unix", addr)
+	}
 	return t.client.DialContext(ctx, "tcp", addr)
 }
 

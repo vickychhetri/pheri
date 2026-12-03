@@ -380,6 +380,75 @@ func TestLegacyProfileWithoutSSHFields(t *testing.T) {
 	if loaded[0].TLSMode != "" || loaded[0].TLSCAPath != "" {
 		t.Errorf("legacy profile should load with TLS unset (Disable), got %+v", loaded[0])
 	}
+	if loaded[0].SocketEnabled || loaded[0].SocketPath != "" {
+		t.Errorf("legacy profile should load with the socket off, got %+v", loaded[0])
+	}
+}
+
+func TestSocketProfile_RoundtripAndIdentity(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := SaveProfile(ConnectionProfile{
+		Name: "local-socket", Host: "127.0.0.1", Port: "3306", User: "root", Pass: "dbSecret!",
+		SocketEnabled: true, SocketPath: "/var/run/mysqld/mysqld.sock",
+	}); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+	loaded, err := LoadSavedConnections()
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("expected 1 profile, got %d (err=%v)", len(loaded), err)
+	}
+	got := loaded[0]
+	if !got.SocketEnabled || got.SocketPath != "/var/run/mysqld/mysqld.sock" {
+		t.Errorf("socket fields not round-tripped: %+v", got)
+	}
+	if got.Pass != "dbSecret!" {
+		t.Errorf("password not decrypted: %+v", got)
+	}
+	// Host/Port are ignored for a socket, so they must not form the identity.
+	if want := "root@unix(/var/run/mysqld/mysqld.sock)"; got.ID != want {
+		t.Errorf("ID = %q, want %q", got.ID, want)
+	}
+}
+
+func TestSocketProfile_DisabledClearsPathAndKeepsPlainID(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := SaveProfile(ConnectionProfile{
+		Host: "10.0.0.5", Port: "3306", User: "root",
+		SocketEnabled: false, SocketPath: "/leftover.sock",
+	}); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+	loaded, _ := LoadSavedConnections()
+	if len(loaded) != 1 {
+		t.Fatalf("expected 1 profile, got %d", len(loaded))
+	}
+	if loaded[0].SocketPath != "" {
+		t.Errorf("expected the socket path cleared when disabled, got %+v", loaded[0])
+	}
+	if loaded[0].ID != "root@10.0.0.5:3306" {
+		t.Errorf("unexpected ID %q", loaded[0].ID)
+	}
+}
+
+func TestSocketProfile_SeparateIdentityFromTCP(t *testing.T) {
+	setupTestEnv(t)
+
+	base := ConnectionProfile{Host: "127.0.0.1", Port: "3306", User: "root"}
+	if err := SaveProfile(base); err != nil {
+		t.Fatal(err)
+	}
+	sock := base
+	sock.SocketEnabled, sock.SocketPath = true, "/tmp/mysql.sock"
+	if err := SaveProfile(sock); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, _ := LoadSavedConnections()
+	if len(loaded) != 2 {
+		t.Fatalf("socket and TCP profiles for the same user/host must not collide, got %d: %+v", len(loaded), loaded)
+	}
 }
 
 func TestTLSProfile_Roundtrip(t *testing.T) {

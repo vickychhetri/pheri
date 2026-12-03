@@ -124,27 +124,30 @@ func TestSSHToggle_AddsAndRemovesFields(t *testing.T) {
 	app := tview.NewApplication()
 	form := findConnectionForm(t, app)
 
-	// Collapsed: fixed items 0-8 (TLS mode dropdown last) + the SSH toggle.
-	if n := form.GetFormItemCount(); n != formIdxTLSMode+2 {
-		t.Fatalf("expected %d items with SSH hidden, got %d", formIdxTLSMode+2, n)
+	// Collapsed: fixed items 0-8 (TLS mode dropdown last) + the socket and SSH toggles.
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+3 {
+		t.Fatalf("expected %d items with SSH hidden, got %d", formIdxTLSMode+3, n)
 	}
 	if lbl := form.GetFormItem(formIdxTLSMode).GetLabel(); lbl != tlsModeLabel {
 		t.Fatalf("expected TLS mode at index %d, got %q", formIdxTLSMode, lbl)
 	}
-	if idx := form.GetFormItemIndex(sshToggleLabel); idx != formIdxTLSMode+1 {
-		t.Fatalf("expected SSH toggle right after TLS mode, got index %d", idx)
+	if idx := form.GetFormItemIndex(socketToggleLabel); idx != formIdxTLSMode+1 {
+		t.Fatalf("expected socket toggle right after TLS mode, got index %d", idx)
+	}
+	if idx := form.GetFormItemIndex(sshToggleLabel); idx != formIdxTLSMode+2 {
+		t.Fatalf("expected SSH toggle after the socket toggle, got index %d", idx)
 	}
 
 	setSSHFieldsVisible(form, true, sshFormValues{Host: "bastion.example.com", User: "ec2-user"})
-	if n := form.GetFormItemCount(); n != formIdxTLSMode+2+6 {
-		t.Fatalf("expected %d items with SSH shown, got %d", formIdxTLSMode+8, n)
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+3+6 {
+		t.Fatalf("expected %d items with SSH shown, got %d", formIdxTLSMode+9, n)
 	}
 	if got := formTextByLabel(form, sshPortLabel); got != "22" {
 		t.Errorf("expected default SSH port 22, got %q", got)
 	}
 
 	setSSHFieldsVisible(form, false, sshFormValues{})
-	if n := form.GetFormItemCount(); n != formIdxTLSMode+2 {
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+3 {
 		t.Fatalf("expected SSH fields removed, got %d items", n)
 	}
 }
@@ -165,7 +168,7 @@ func TestTLSMode_ShowsCertFieldsAndKeepsSSH(t *testing.T) {
 		t.Fatal("expected SSH fields and values to survive showing TLS fields")
 	}
 	caIdx, toggleIdx := form.GetFormItemIndex(tlsCALabel), form.GetFormItemIndex(sshToggleLabel)
-	if caIdx != formIdxTLSMode+1 || toggleIdx != formIdxTLSMode+4 {
+	if caIdx != formIdxTLSMode+1 || toggleIdx != formIdxTLSMode+5 {
 		t.Fatalf("expected TLS fields before the SSH toggle, got CA=%d toggle=%d", caIdx, toggleIdx)
 	}
 	form.GetFormItem(caIdx).(*tview.InputField).SetText("~/certs/rds-ca.pem")
