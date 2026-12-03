@@ -18,8 +18,8 @@ flowchart TD
         B <--> C[rivo/tview Application Engine]
         C --> D[Layout Manager Flex & Grid]
         D --> E[Custom SQL Editor sqleditor.go]
-        D --> F[Schema Browser & Filter browser.go]
-        D --> G[Interactive Data Grid browser.go]
+        D --> F[Schema Browser & Filter sidebar.go]
+        D --> G[Interactive Data Grid grid.go]
         D --> H[Command Line & Footer footer.go]
         D --> I[Modals & Tools tools.go, export.go, import.go]
     end
@@ -66,7 +66,17 @@ pheri/
 │   ├── connections.go    # Saved connection profile persistence (~/.pheri_connections.json)
 │   └── phhistory.go      # Local SQLite database initialization, query logging, and query fetching
 ├── ui/
-│   ├── browser.go        # Main workspace coordinator, schema tree, data grid, inline cell editing, EXPLAIN
+│   ├── browser.go        # Workspace coordinator: shared widgets/state and the UseDatabase layout builder
+│   ├── query_exec.go     # Async query engine: ExecuteQueryAsync, cancellation, KILL QUERY
+│   ├── batch_results.go  # Multi-statement batch execution and tabbed result grids
+│   ├── grid.go           # Result grid: rendering, pagination, sorting, FK jumps, inline cell editing
+│   ├── sidebar.go        # Object tree filtering/search and sidebar collapse
+│   ├── export_full.go    # Full-database / object export and the file browser
+│   ├── editor_suggest.go # SQL templates and keyword suggestions
+│   ├── explain.go        # EXPLAIN analyzer and index advisor
+│   ├── modals.go         # Shared error, schema-inspector and help modals
+│   ├── input_capture.go  # Global keyboard shortcuts
+│   ├── schemaddl/        # DDL extraction and CREATE builders (no UI dependencies)
 │   ├── connect.go        # Connection screen, profile dropdown, credentials form, environment selector
 │   ├── sqleditor.go      # Custom SQL code editor, real-time tokenizer, autocompletion, snippets
 │   ├── export.go         # Multi-threaded parallel export engine, selective export wizard, formatters
@@ -104,7 +114,13 @@ pheri/
 
 #### `ui/`
 - **`connect.go`**: Renders the ASCII art header, saved profiles dropdown, host/port/user/password fields, environment selector, and read-only mode checkbox. Transitions into the main browser layout upon successful authentication.
-- **`browser.go`**: The central UI hub (>3,600 lines). Controls the master `mainFlex` layout, loads schemas and objects (Tables, Views, Procedures, Functions), handles pagination (100 rows per page), implements inline cell editing with primary key resolution, and houses modals for EXPLAIN plans, schema inspection, and DDL extraction.
+- **`browser.go`**: The workspace coordinator. Declares the shared widgets and session state (`mainFlex`, `dataTable`, `tableList`, …) and builds the main layout in `UseDatabase`. Until PHERI-26 it was a single ~4,900-line file. Its responsibilities are now split across focused files in the same package:
+  - **`query_exec.go`**: `ExecuteQueryAsync`, `CancelActiveQuery` (context cancel + `KILL QUERY`), `QueryResult`.
+  - **`batch_results.go`**: multi-statement batches and the tabbed result bar.
+  - **`grid.go`**: result rendering, pagination (100 rows per page), column sorting, foreign-key jumps, inline cell editing with primary key resolution.
+  - **`sidebar.go`**: object tree filtering (`db:`, `table:` prefixes) and sidebar collapse.
+  - **`export_full.go`**, **`editor_suggest.go`**, **`explain.go`**, **`modals.go`**, **`input_capture.go`**: export, editor suggestions, EXPLAIN, shared modals, global shortcuts.
+- **`schemaddl/`** (subpackage): reads table/view/routine/trigger/event DDL and builds `CREATE` statements. It must not import `tview`, `tcell` or `ui` (enforced by `TestNoUIDependencies`). Moving the remaining files into subpackages such as `ui/grid` first needs the shared globals moved into an explicit state struct (PHERI-27).
 - **`sqleditor.go`**: A bespoke multi-line SQL editor built on `tview.TextView`. Runs a custom lexer/tokenizer on each keystroke to produce styled terminal markup, maintains cursor blink via `time.Ticker`, implements auto-closing quotes/brackets, and supports autocompletion (`Ctrl+T`) and snippet selection (`Ctrl+S`).
 - **`export.go`**: Implements both a multi-threaded parallel export engine utilizing `runtime.NumCPU()` worker goroutines and an interactive selective export wizard supporting `.sql.gz`, `.sql`, CSV, and JSON.
 - **`import.go`**: Implements a memory-efficient streaming import parser. It reads `.sql` and `.sql.gz` files line-by-line using `bufio.Reader`, detects SQL delimiters (`DELIMITER $$`), chunks statements, and temporarily disables foreign key checks for high-speed restoration.
@@ -130,7 +146,7 @@ Pheri arranges components using nested `tview.Flex` containers:
 │ 📁 Sidebar        │ 📝 SQL Code Editor (ui/sqleditor.go)               │
 │                   │    SELECT * FROM orders WHERE id = 100;            │
 │ [Search: orders]  ├────────────────────────────────────────────────────┤
-│ 🗄️ orders         │ 🧮 Result Data Table (ui/browser.go)               │
+│ 🗄️ orders         │ 🧮 Result Data Table (ui/grid.go)                  │
 │ 🗄️ order_items    │ ┌────┬─────────┬──────────────┬──────────────────┐ │
 │ 👁️ v_order_summary│ │ id │ user_id │ total_amount │ created_at       │ │
 │ ⚡ sp_process_pay │ ├────┼─────────┼──────────────┼──────────────────┤ │

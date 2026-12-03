@@ -6,7 +6,7 @@ This guide covers the interactive Result Grid, pagination mechanisms, the inline
 
 ## 1. Result Grid Architecture
 
-Query results are rendered in an interactive `tview.Table` component (`dataTable` in `ui/browser.go`):
+Query results are rendered in an interactive `tview.Table` component (`dataTable`, declared in `ui/browser.go` and rendered by `ui/grid.go`):
 
 - **Automatic Column Widths**: Column widths adapt dynamically based on header and data lengths.
 - **Visual Column Headers**: Headers are styled with high-contrast bold yellow text on dark cyan/blue backgrounds.
