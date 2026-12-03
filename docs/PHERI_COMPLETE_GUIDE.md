@@ -48,7 +48,8 @@ Pheri is written in Go (1.18+) with a modular architecture separated into distin
 │                       rivo/tview TUI Framework                         │
 ├──────────────────────────┬─────────────────────────────────────────────┤
 │ ui/connect.go            │ Login form, saved profile switcher, badges  │
-│ ui/browser.go            │ Main workspace, schema tree, grid, viewer   │
+│ ui/browser.go            │ Workspace layout and shared UI state        │
+│ ui/grid.go, sidebar.go   │ Result grid / object tree (see 01 docs)     │
 │ ui/sqleditor.go          │ Lexer, token highlighter, autocompletion    │
 │ ui/export.go             │ Goroutine worker pool exporter, gzip stream │
 │ ui/import.go             │ Streaming parser, statement splitter        │

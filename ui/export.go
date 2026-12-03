@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"database/sql"
 	"fmt"
+	"mysql-tui/ui/schemaddl"
 	"mysql-tui/util"
 	"os"
 	"path/filepath"
@@ -504,7 +505,7 @@ func executeInteractiveExport(app *tview.Application, db *sql.DB, dbName string,
 
 			case "TRIGGER":
 				appendLog(logView, "  [green]• Exporting Trigger: [white]"+item.Name)
-				ddl, err := GetTriggerDDL(db, dbName, item.Name)
+				ddl, err := schemaddl.GetTriggerDDL(db, dbName, item.Name)
 				if err == nil {
 					summary.WriteString(fmt.Sprintf("-- Trigger `%s`\nDROP TRIGGER IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
 					exportedCounts["Triggers"]++
@@ -512,7 +513,7 @@ func executeInteractiveExport(app *tview.Application, db *sql.DB, dbName string,
 
 			case "EVENT":
 				appendLog(logView, "  [green]• Exporting Event: [white]"+item.Name)
-				ddl, err := GetEventDDL(db, dbName, item.Name)
+				ddl, err := schemaddl.GetEventDDL(db, dbName, item.Name)
 				if err == nil {
 					summary.WriteString(fmt.Sprintf("-- Event `%s`\nDROP EVENT IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
 					exportedCounts["Events"]++
@@ -596,14 +597,14 @@ func processParallelExportItem(db *sql.DB, dbName string, item ExportItem, opts 
 		sb.WriteString(fmt.Sprintf("-- Function `%s`\nDROP FUNCTION IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
 
 	case "TRIGGER":
-		ddl, err := GetTriggerDDL(db, dbName, item.Name)
+		ddl, err := schemaddl.GetTriggerDDL(db, dbName, item.Name)
 		if err != nil {
 			return ParallelExportResult{Item: item, Err: err}
 		}
 		sb.WriteString(fmt.Sprintf("-- Trigger `%s`\nDROP TRIGGER IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
 
 	case "EVENT":
-		ddl, err := GetEventDDL(db, dbName, item.Name)
+		ddl, err := schemaddl.GetEventDDL(db, dbName, item.Name)
 		if err != nil {
 			return ParallelExportResult{Item: item, Err: err}
 		}
