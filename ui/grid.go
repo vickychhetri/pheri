@@ -644,6 +644,16 @@ func setupTableInputCapture(app *tview.Application, table *tview.Table) {
 			return nil
 		}
 
+		// Quick Copy All Visible Rows menu (Ctrl+A)
+		if event.Key() == tcell.KeyCtrlA {
+			if table.GetRowCount() <= 1 {
+				updateFooterText("No data rows available to copy.")
+				return nil
+			}
+			ShowCopyAllRowsMenuModal(app, table, activeGridDBName, activeGridObject)
+			return nil
+		}
+
 		// Quick Copy Row menu (Ctrl+Shift+C, 'c'/'C', or 'y'/'Y')
 		isCtrlShiftC := event.Key() == tcell.KeyCtrlC && (event.Modifiers()&tcell.ModShift != 0)
 		isCopyRowKey := event.Key() == tcell.KeyRune && (event.Rune() == 'c' || event.Rune() == 'C' || event.Rune() == 'y' || event.Rune() == 'Y')

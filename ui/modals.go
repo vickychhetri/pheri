@@ -15,7 +15,11 @@ func showErrorModal(app *tview.Application, layout tview.Primitive, message stri
 		AddButtons([]string{"OK"}).
 		SetDoneFunc(func(buttonIndex int, buttonLabel string) {
 			if layout == mainFlex || layout == nil {
-				layout = CreateLayoutWithFooter(app, mainFlex)
+				restoreWorkspaceView(app, dataTable)
+				if dataTable != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
+					util.SetFocusWithBorder(app, dataTable)
+				}
+				return
 			}
 			app.SetRoot(layout, true)
 			if dataTable != nil {
@@ -126,12 +130,9 @@ func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableN
 
 	layout.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyEnter {
-			fullL := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(fullL, true)
-			if dataTable != nil {
+			restoreWorkspaceView(app, tableList)
+			if dataTable != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
 				util.SetFocusWithBorder(app, dataTable)
-			} else {
-				app.SetFocus(tableList)
 			}
 			return nil
 		}

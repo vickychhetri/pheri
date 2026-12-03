@@ -290,3 +290,74 @@ func TestSQLEditor_ExecutableTextAndStatementAtCursor(t *testing.T) {
 		t.Errorf("expected Alt+Enter to execute cursor statement, got %q", executedSQL)
 	}
 }
+
+func TestSQLEditor_ViewModesAndTitleTelemetry(t *testing.T) {
+	app := tview.NewApplication()
+	editor := NewSQLEditor(app)
+
+	if editor.ViewMode != EditorModeDefault || editor.IsFullscreen {
+		t.Fatalf("expected initial mode Default (IsFullscreen=false), got %v (%v)", editor.ViewMode, editor.IsFullscreen)
+	}
+	if !strings.Contains(editor.Container.GetTitle(), "Ctrl+G Expand") {
+		t.Errorf("expected default title hint, got %q", editor.Container.GetTitle())
+	}
+
+	// Expand mode
+	editor.SetViewMode(EditorModeExpanded)
+	if editor.ViewMode != EditorModeExpanded || editor.IsFullscreen || editor.PrevNonFullscreenMode != EditorModeExpanded {
+		t.Fatalf("unexpected Expanded state: mode=%v full=%v prev=%v", editor.ViewMode, editor.IsFullscreen, editor.PrevNonFullscreenMode)
+	}
+	if !strings.Contains(editor.Container.GetTitle(), "EXPANDED") {
+		t.Errorf("expected EXPANDED badge in title, got %q", editor.Container.GetTitle())
+	}
+
+	// Fullscreen entered from Expanded remembers Expanded
+	editor.SetViewMode(EditorModeFullscreen)
+	if editor.ViewMode != EditorModeFullscreen || !editor.IsFullscreen || editor.PrevNonFullscreenMode != EditorModeExpanded {
+		t.Fatalf("unexpected Fullscreen state: mode=%v full=%v prev=%v", editor.ViewMode, editor.IsFullscreen, editor.PrevNonFullscreenMode)
+	}
+	if !strings.Contains(editor.Container.GetTitle(), "FULLSCREEN") {
+		t.Errorf("expected FULLSCREEN badge in title, got %q", editor.Container.GetTitle())
+	}
+
+	// Back to Default
+	editor.SetViewMode(EditorModeDefault)
+	if editor.ViewMode != EditorModeDefault || editor.IsFullscreen || editor.PrevNonFullscreenMode != EditorModeDefault {
+		t.Fatalf("unexpected Default state: mode=%v full=%v prev=%v", editor.ViewMode, editor.IsFullscreen, editor.PrevNonFullscreenMode)
+	}
+}
+
+func TestSQLEditor_HandleInputExpandAndFullscreen(t *testing.T) {
+	app := tview.NewApplication()
+	editor := NewSQLEditor(app)
+
+	// Standalone ToggleExpand via Ctrl+G when OnToggleExpand is nil
+	if res := editor.handleInput(tcell.NewEventKey(tcell.KeyCtrlG, 0, tcell.ModNone)); res != nil {
+		t.Fatalf("expected Ctrl+G to be consumed")
+	}
+	if editor.ViewMode != EditorModeExpanded {
+		t.Fatalf("expected Ctrl+G to switch to Expanded, got %v", editor.ViewMode)
+	}
+	if res := editor.handleInput(tcell.NewEventKey(tcell.KeyCtrlG, 0, tcell.ModNone)); res != nil {
+		t.Fatalf("expected second Ctrl+G to be consumed")
+	}
+	if editor.ViewMode != EditorModeDefault {
+		t.Fatalf("expected second Ctrl+G to return to Default, got %v", editor.ViewMode)
+	}
+
+	// Wired callbacks for OnToggleExpand, OnFullscreen, OnExit
+	expandCalls, fullCalls, exitCalls := 0, 0, 0
+	editor.OnToggleExpand = func() { expandCalls++ }
+	editor.OnFullscreen = func() { fullCalls++ }
+	editor.OnExit = func() { exitCalls++ }
+
+	if editor.handleInput(tcell.NewEventKey(tcell.KeyCtrlG, 0, tcell.ModNone)) != nil || expandCalls != 1 {
+		t.Errorf("expected Ctrl+G to invoke OnToggleExpand once, got %d", expandCalls)
+	}
+	if editor.handleInput(tcell.NewEventKey(tcell.KeyF11, 0, tcell.ModNone)) != nil || fullCalls != 1 {
+		t.Errorf("expected F11 to invoke OnFullscreen once, got %d", fullCalls)
+	}
+	if editor.handleInput(tcell.NewEventKey(tcell.KeyEscape, 0, tcell.ModNone)) != nil || exitCalls != 1 {
+		t.Errorf("expected Esc to invoke OnExit once, got %d", exitCalls)
+	}
+}

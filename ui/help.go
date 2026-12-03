@@ -158,6 +158,7 @@ func GetLaymanHelpGuide() string {
 	b.WriteString("   [lime::b]F1 / ?[-::-]             Open this Help Guide & Command Reference\n")
 	b.WriteString("   [lime::b]: (colon)[-::-]          Open interactive Command Launcher (:command palette)\n")
 	b.WriteString("   [lime::b]Ctrl+B[-::-]             Toggle Sidebar (collapse for full-width editor, expand back)\n")
+	b.WriteString("   [lime::b]Ctrl+G[-::-]             Toggle SQL Editor Expanded (60% height) / Default size\n")
 	b.WriteString("   [lime::b]F11[-::-]                Toggle Fullscreen View (press F11 or Esc to restore)\n")
 	b.WriteString("   [lime::b]F12[-::-]                Switch Theme (Nordic, Tokyo, Catppuccin, Slate, Dark, Light, Developer, Hacker, Classic, Gen-Z)\n")
 	b.WriteString("   [lime::b]Esc[-::-]                Close any active modal dialog or cancel active query\n\n")
@@ -208,7 +209,8 @@ func GetLaymanHelpGuide() string {
 	b.WriteString("   [lime::b]Enter (Data Cell)[-::-]   In-Place Cell Editor: Modify cell value and save to database\n")
 	b.WriteString("   [lime::b]e / E[-::-]               Jump from Results Grid straight to SQL Query Editor\n")
 	b.WriteString("   [lime::b]Ctrl+R[-::-]              Re-execute active SQL query\n")
-	b.WriteString("   [lime::b]Ctrl+Shift+C / c / y[-::-] Quick Copy Row: Copy highlighted row as JSON, TSV, or SQL INSERT\n")
+	b.WriteString("   [lime::b]Ctrl+Shift+C / c / y[-::-] Quick Copy Row (or All Rows [5-8] as JSON, TSV, CSV, SQL INSERT)\n")
+	b.WriteString("   [lime::b]Ctrl+A[-::-]              Quick Copy All Visible Rows (JSON Array, TSV, CSV, SQL INSERTs)\n")
 	b.WriteString("   [lime::b]v[-::-]                   Cell Content Inspector: View large text or pretty-printed JSON\n")
 	b.WriteString("     [gray]Inside Inspector: Press [lime]c[-] to copy content to system clipboard[-]\n")
 	b.WriteString("   [lime::b]Ctrl+N[-::-]              Next Page: Load the next 100 rows\n")
@@ -255,6 +257,9 @@ func GetLaymanHelpGuide() string {
 	b.WriteString("   [yellow]:import, :imp[-]     Open Database Import Wizard\n")
 	b.WriteString("   [yellow]:format, :fmt[-]     Auto-format SQL in Query Editor\n")
 	b.WriteString("   [yellow]:clear, :cls[-]      Clear SQL in Query Editor\n")
+	b.WriteString("   [yellow]:expand[-]           Toggle SQL Editor Expanded / Default size\n")
+	b.WriteString("   [yellow]:fullscreen, :full[-] Toggle SQL Editor Full-Screen mode\n")
+	b.WriteString("   [yellow]:default, :compact[-] Restore SQL Editor to default size\n")
 	b.WriteString("   [yellow]:theme, :colors[-]   Open Color Theme Picker\n")
 	b.WriteString("   [yellow]:disconnect, :connect[-] Return to Connection & Login Screen\n")
 	b.WriteString("   [yellow]:quit, :q, :exit[-]  Exit Pheri safely\n")
@@ -305,10 +310,7 @@ func showHelpGuide(app *tview.Application, onClose func()) {
 			onClose()
 			return
 		}
-		if mainFlex != nil {
-			orig := CreateLayoutWithFooter(app, mainFlex)
-			app.SetRoot(orig, true)
-		}
+		restoreWorkspaceView(app, nil)
 	}
 
 	view.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {

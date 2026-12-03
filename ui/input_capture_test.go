@@ -183,3 +183,32 @@ func TestGlobalCapture_CtrlHOpensHistoryWithoutBreakingBackspace(t *testing.T) {
 		t.Error("Alt+Backspace must pass through; it is word-delete in editors, not rollback")
 	}
 }
+
+func TestGlobalCapture_CtrlGTogglesEditorExpand(t *testing.T) {
+	app, capture := newCapture(t)
+	ActiveScreen = "browser"
+	activeSQLEditor = NewSQLEditor(app)
+	activeQueryPanel = tview.NewFlex().AddItem(activeSQLEditor.Container, 0, 1, true)
+	resultsContainer = tview.NewFlex()
+	mainCenterPanel = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(activeQueryPanel, 9, 0, true).
+		AddItem(resultsContainer, 0, 1, false)
+	dataTable = tview.NewTable()
+
+	// Focused on dataTable in browser screen: Ctrl+G toggles expand -> default
+	app.SetFocus(dataTable)
+	if capture(key(tcell.KeyCtrlG, tcell.ModCtrl)) != nil || activeSQLEditor.ViewMode != EditorModeExpanded {
+		t.Fatalf("expected Ctrl+G from results table to expand editor, mode=%v", activeSQLEditor.ViewMode)
+	}
+	if capture(key(tcell.KeyCtrlG, tcell.ModCtrl)) != nil || activeSQLEditor.ViewMode != EditorModeDefault {
+		t.Fatalf("expected second Ctrl+G from results table to restore default, mode=%v", activeSQLEditor.ViewMode)
+	}
+
+	// Focused on an unrelated modal input: Ctrl+G must pass through
+	modalField := tview.NewInputField()
+	app.SetFocus(modalField)
+	ev := key(tcell.KeyCtrlG, tcell.ModCtrl)
+	if capture(ev) != ev || activeSQLEditor.ViewMode != EditorModeDefault {
+		t.Error("Ctrl+G inside an unrelated modal input must pass through untouched")
+	}
+}

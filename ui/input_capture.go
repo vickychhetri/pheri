@@ -23,6 +23,17 @@ func isInputFocused(app *tview.Application) bool {
 	return false
 }
 
+func isWorkspacePaneFocused(app *tview.Application) bool {
+	if app == nil || ActiveScreen != "browser" {
+		return false
+	}
+	f := app.GetFocus()
+	if f == nil {
+		return false
+	}
+	return f == dataTable || f == tableList || f == dataBaseList || f == SchemaSearchInput
+}
+
 func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) {
 	app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		// 1. If an async query is actively executing, Ctrl+C / Esc aborts it
@@ -187,6 +198,12 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 		// 18. Toggle Sidebar Collapse (Ctrl+B)
 		if event.Key() == tcell.KeyCtrlB {
 			toggleSidebarVisibility(app)
+			return nil
+		}
+
+		// 18b. Toggle SQL Editor Expand / Default (Ctrl+G) from workspace panes
+		if event.Key() == tcell.KeyCtrlG && isWorkspacePaneFocused(app) {
+			toggleEditorExpand(app)
 			return nil
 		}
 
