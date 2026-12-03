@@ -43,11 +43,9 @@ func formatSize(bytes int64) string {
 
 func importAllObjects(progressChan chan string, dbName string) {
 	util.SaveLog("=== IMPORT STARTED ===")
-	util.SaveLog(fmt.Sprintf("Importing database: %s", dbName))
+	util.SaveLog(fmt.Sprintf("Importing database: %s (%s)", dbName, activeEngine().DisplayName()))
 
-	dsn := activeDSN(dbName, "charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=false&multiStatements=true&maxAllowedPacket=1073741824")
-
-	db, err := sql.Open("mysql", dsn)
+	db, err := openSessionPool(dbName)
 	if err != nil {
 		progressChan <- fmt.Sprintf("[red]Failed to connect to DB: %v", err)
 		close(progressChan)
@@ -256,70 +254,50 @@ func readGzippedFile(filename string) (string, error) {
 	return string(content), nil
 }
 
-// splitSQLStatements splits SQL content into individual statements
-func splitSQLStatements(sql string) []string {
-	var statements []string
-	var current strings.Builder
-	inString := false
-	stringChar := byte(0)
-	inComment := false
-
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
-
-		// Handle string literals
-		if !inComment && (c == '\'' || c == '"') {
-			if !inString {
-				inString = true
-				stringChar = c
-			} else if c == stringChar {
-				inString = false
-				stringChar = 0
-			}
+// splitSQLStatements splits SQL content into individual statements (including Postgres dollar-quoted blocks).
+func splitSQLStatements(sqlText string) []string {
+	chunks := SplitSQLStatements(sqlText)
+	statements := make([]string, 0, len(chunks))
+	for _, ch := range chunks {
+		trimmed := strings.TrimSpace(ch.SQL)
+		if trimmed != "" {
+			statements = append(statements, trimmed)
 		}
-
-		// Handle line comments
-		if !inString && !inComment && c == '-' && i+1 < len(sql) && sql[i+1] == '-' {
-			inComment = true
-			for i < len(sql) && sql[i] != '\n' {
-				i++
-			}
-			inComment = false
-			continue
-		}
-
-		// Handle block comments
-		if !inString && !inComment && c == '/' && i+1 < len(sql) && sql[i+1] == '*' {
-			inComment = true
-			i += 2
-			for i+1 < len(sql) && !(sql[i] == '*' && sql[i+1] == '/') {
-				i++
-			}
-			i += 2
-			inComment = false
-			continue
-		}
-
-		// Split on semicolon
-		if !inString && !inComment && c == ';' {
-			stmt := strings.TrimSpace(current.String())
-			if stmt != "" {
-				statements = append(statements, stmt)
-			}
-			current.Reset()
-			continue
-		}
-
-		current.WriteByte(c)
 	}
-
-	// Add last statement if exists
-	stmt := strings.TrimSpace(current.String())
-	if stmt != "" {
-		statements = append(statements, stmt)
-	}
-
 	return statements
+}
+
+func shouldSkipImportStatement(eng dbs.Engine, stmtStr string) bool {
+	trimmed := strings.TrimSpace(stmtStr)
+	if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+		return true
+	}
+	if dbs.ParseEngine(string(eng)) != dbs.EnginePostgres {
+		return false
+	}
+	upper := strings.ToUpper(trimmed)
+	for _, prefix := range []string{
+		"/*!",
+		"DELIMITER ",
+		"SET FOREIGN_KEY_CHECKS",
+		"SET UNIQUE_CHECKS",
+		"SET AUTOCOMMIT",
+		"SET SQL_MODE",
+		"SET SQL_NOTES",
+		"SET NAMES",
+		"SET TIME_ZONE",
+		"SET @OLD_",
+		"SET SESSION COLLATION_CONNECTION",
+		"SET SESSION WAIT_TIMEOUT",
+		"SET SESSION INTERACTIVE_TIMEOUT",
+		"SET SESSION NET_READ_TIMEOUT",
+		"SET SESSION NET_WRITE_TIMEOUT",
+	} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // processSQLFileStream processes SQL file in chunks without loading entire file into memory (supports both .sql and .sql.gz)
@@ -348,19 +326,46 @@ func processSQLFileStream(filePath string, progressChan chan string, db *sql.DB,
 		reader = gzReader
 	}
 
+	eng := activeEngine()
 	// Create buffered reader for efficient streaming
 	bufReader := bufio.NewReaderSize(reader, 1024*1024) // 1MB buffer
 
 	var stmt strings.Builder
 	inString := false
 	stringChar := byte(0)
-	inComment := false
+	dollarTag := ""
+	inLineComment := false
+	inBlockComment := false
 	successCount := 0
 	errorCount := 0
 	bufferSize := 0
 	const maxBufferSize = 10 * 1024 * 1024 // 10MB max statement size
 
-	// Read and process character by character
+	execCollected := func(stmtStr string) {
+		if shouldSkipImportStatement(eng, stmtStr) {
+			return
+		}
+		_, execErr := db.Exec(stmtStr)
+		if execErr != nil {
+			errTxt := execErr.Error()
+			if !strings.Contains(errTxt, "already exists") &&
+				!strings.Contains(errTxt, "already defined") &&
+				!strings.Contains(errTxt, "Duplicate entry") {
+				errorCount++
+				if errorCount <= 5 {
+					util.SaveLog(fmt.Sprintf("Error in %s: %v", fileType, execErr))
+				}
+			} else {
+				successCount++
+			}
+		} else {
+			successCount++
+		}
+		if progressChan != nil && successCount > 0 && successCount%1000 == 0 {
+			progressChan <- fmt.Sprintf("[blue]Processed %d statements for %s...", successCount, fileType)
+		}
+	}
+
 	for {
 		c, err := bufReader.ReadByte()
 		if err == io.EOF {
@@ -370,90 +375,117 @@ func processSQLFileStream(filePath string, progressChan chan string, db *sql.DB,
 			return successCount, errorCount, fmt.Errorf("read error: %v", err)
 		}
 
-		// Handle string literals
-		if !inComment && (c == '\'' || c == '"') {
-			if !inString {
-				inString = true
-				stringChar = c
-			} else if c == stringChar {
-				inString = false
-				stringChar = 0
+		if inLineComment {
+			if c == '\n' {
+				inLineComment = false
 			}
+			continue
 		}
-
-		// Handle line comments
-		if !inString && !inComment && c == '-' {
-			nextByte, err := bufReader.Peek(1)
-			if err == nil && nextByte[0] == '-' {
-				bufReader.ReadByte() // consume the second '-'
-				inComment = true
-				continue
+		if inBlockComment {
+			if c == '*' {
+				if nextByte, pErr := bufReader.Peek(1); pErr == nil && nextByte[0] == '/' {
+					_, _ = bufReader.ReadByte()
+					inBlockComment = false
+				}
 			}
-		}
-
-		// Handle block comments
-		if !inString && !inComment && c == '/' {
-			nextByte, err := bufReader.Peek(1)
-			if err == nil && nextByte[0] == '*' {
-				bufReader.ReadByte() // consume the '*'
-				inComment = true
-				continue
-			}
-		}
-
-		// End line comment
-		if inComment && c == '\n' {
-			inComment = false
 			continue
 		}
 
-		// End block comment
-		if inComment && c == '*' {
-			nextByte, err := bufReader.Peek(1)
-			if err == nil && nextByte[0] == '/' {
-				bufReader.ReadByte() // consume the '/'
-				inComment = false
+		// Inside PostgreSQL dollar-quoted block ($$...$$ or $tag$...$tag$)
+		if dollarTag != "" {
+			if c == '$' && len(dollarTag) >= 2 {
+				restLen := len(dollarTag) - 1
+				if peek, pErr := bufReader.Peek(restLen); pErr == nil && string(peek) == dollarTag[1:] {
+					stmt.WriteByte(c)
+					for k := 0; k < restLen; k++ {
+						nb, _ := bufReader.ReadByte()
+						stmt.WriteByte(nb)
+					}
+					bufferSize += len(dollarTag)
+					dollarTag = ""
+					continue
+				}
+			}
+			stmt.WriteByte(c)
+			bufferSize++
+			continue
+		}
+
+		if inString {
+			stmt.WriteByte(c)
+			bufferSize++
+			if c == '\\' && (eng != dbs.EnginePostgres || stringChar != '\'') {
+				if nb, rErr := bufReader.ReadByte(); rErr == nil {
+					stmt.WriteByte(nb)
+					bufferSize++
+				}
+				continue
+			}
+			if c == stringChar {
+				if nextByte, pErr := bufReader.Peek(1); pErr == nil && nextByte[0] == stringChar {
+					nb, _ := bufReader.ReadByte()
+					stmt.WriteByte(nb)
+					bufferSize++
+					continue
+				}
+				inString = false
+				stringChar = 0
+			}
+			continue
+		}
+
+		// Handle line comments --
+		if c == '-' {
+			if nextByte, pErr := bufReader.Peek(1); pErr == nil && nextByte[0] == '-' {
+				_, _ = bufReader.ReadByte()
+				inLineComment = true
 				continue
 			}
 		}
 
-		// Skip comment characters
-		if inComment {
+		// Handle block comments /* ... */ (keep MySQL /*! conditional comments out of Postgres via shouldSkipImportStatement)
+		if c == '/' {
+			if nextByte, pErr := bufReader.Peek(1); pErr == nil && nextByte[0] == '*' {
+				_, _ = bufReader.ReadByte()
+				inBlockComment = true
+				continue
+			}
+		}
+
+		// Handle Postgres dollar quote start ($tag$)
+		if c == '$' {
+			if peek, pErr := bufReader.Peek(64); pErr == nil || len(peek) > 0 {
+				candidate := "$" + string(peek)
+				if tag, ok := matchDollarQuoteTag(candidate, 0); ok {
+					dollarTag = tag
+					stmt.WriteByte(c)
+					for k := 1; k < len(tag); k++ {
+						nb, _ := bufReader.ReadByte()
+						stmt.WriteByte(nb)
+					}
+					bufferSize += len(tag)
+					continue
+				}
+			}
+		}
+
+		// Handle string/identifier quotes
+		if c == '\'' || c == '"' {
+			inString = true
+			stringChar = c
+			stmt.WriteByte(c)
+			bufferSize++
 			continue
 		}
 
 		// Split on semicolon
-		if !inString && c == ';' {
-			stmtStr := strings.TrimSpace(stmt.String())
-			if stmtStr != "" && !strings.HasPrefix(stmtStr, "--") {
-				// Execute statement
-				_, err := db.Exec(stmtStr)
-				if err != nil {
-					if !strings.Contains(err.Error(), "already exists") &&
-						!strings.Contains(err.Error(), "already defined") &&
-						!strings.Contains(err.Error(), "Duplicate entry") {
-						errorCount++
-						if errorCount <= 5 {
-							util.SaveLog(fmt.Sprintf("Error in %s: %v", fileType, err))
-						}
-					} else {
-						successCount++
-					}
-				} else {
-					successCount++
-				}
-
-				// Progress reporting every 1000 statements
-				if successCount%1000 == 0 {
-					progressChan <- fmt.Sprintf("[blue]Processed %d statements for %s...", successCount, fileType)
-				}
-			}
+		if c == ';' {
+			execCollected(strings.TrimSpace(stmt.String()))
 			stmt.Reset()
 			bufferSize = 0
 			continue
 		}
 
-		// Prevent memory issues with extremely large statements
 		if bufferSize > maxBufferSize {
 			util.SaveLog(fmt.Sprintf("Warning: Statement exceeded max buffer size for %s, skipping", fileType))
 			stmt.Reset()
@@ -465,29 +497,28 @@ func processSQLFileStream(filePath string, progressChan chan string, db *sql.DB,
 		bufferSize++
 	}
 
-	// Handle last statement if exists
 	if stmt.Len() > 0 {
-		stmtStr := strings.TrimSpace(stmt.String())
-		if stmtStr != "" && !strings.HasPrefix(stmtStr, "--") {
-			_, err := db.Exec(stmtStr)
-			if err != nil {
-				if !strings.Contains(err.Error(), "already exists") &&
-					!strings.Contains(err.Error(), "already defined") &&
-					!strings.Contains(err.Error(), "Duplicate entry") {
-					errorCount++
-				} else {
-					successCount++
-				}
-			} else {
-				successCount++
-			}
-		}
+		execCollected(strings.TrimSpace(stmt.String()))
 	}
 
 	return successCount, errorCount, nil
 }
 
 func setImportSessionVariables(db *sql.DB) error {
+	if activeEngine() == dbs.EnginePostgres {
+		for _, q := range []string{
+			"BEGIN",
+			"SET CONSTRAINTS ALL DEFERRED",
+			"SET client_min_messages = warning",
+			"SET standard_conforming_strings = on",
+		} {
+			if _, err := db.Exec(q); err != nil && !strings.Contains(q, "CONSTRAINTS") {
+				return err
+			}
+		}
+		return nil
+	}
+
 	sessionQueries := []string{
 		"SET FOREIGN_KEY_CHECKS=0",
 		"SET UNIQUE_CHECKS=0",
@@ -511,6 +542,13 @@ func setImportSessionVariables(db *sql.DB) error {
 }
 
 func restoreImportSessionVariables(db *sql.DB) {
+	if activeEngine() == dbs.EnginePostgres {
+		for _, q := range []string{"COMMIT", "RESET ALL"} {
+			_, _ = db.Exec(q)
+		}
+		return
+	}
+
 	restoreQueries := []string{
 		"COMMIT",
 		"SET FOREIGN_KEY_CHECKS=1",

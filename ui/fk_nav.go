@@ -13,6 +13,7 @@ import (
 // so pressing Backspace cleanly restores the prior table, query, sort order, and cursor cell.
 type NavBreadcrumb struct {
 	DBName        string
+	SchemaName    string
 	TableName     string
 	ObjectType    string
 	Query         string
@@ -36,14 +37,15 @@ var (
 	pendingNavRestoreCol  = -1
 )
 
-// GetCachedForeignKeys returns cached foreign key metadata for dbName.tableName or queries
-// INFORMATION_SCHEMA safely with a 2-second timeout.
+// GetCachedForeignKeys returns cached foreign key metadata for the active table/schema or queries
+// the active engine's system catalog safely with a 2-second timeout.
 func GetCachedForeignKeys(ctx context.Context, db *sql.DB, dbName, tableName string) map[string]util.ForeignKeyRef {
 	if db == nil || dbName == "" || tableName == "" {
 		return nil
 	}
 
-	cacheKey := dbName + "." + tableName
+	qualifier := activeTableQualifier(dbName, activeGridSchema)
+	cacheKey := string(activeEngine()) + ":" + dbName + "." + qualifier + "." + tableName
 	fkCacheMutex.RLock()
 	if cached, ok := fkCache[cacheKey]; ok {
 		fkCacheMutex.RUnlock()
@@ -57,7 +59,7 @@ func GetCachedForeignKeys(ctx context.Context, db *sql.DB, dbName, tableName str
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	fks, err := util.GetTableForeignKeys(qCtx, db, dbName, tableName)
+	fks, err := fetchForeignKeysForEngine(qCtx, db, dbName, activeGridSchema, tableName)
 	if err != nil {
 		util.SaveLog("FK lookup skipped/failed for " + cacheKey + ": " + err.Error())
 		return nil

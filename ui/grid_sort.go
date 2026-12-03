@@ -114,13 +114,11 @@ func (s *GridSortState) Snapshot() (col string, dir SortDirection, baseQuery str
 func BuildBrowseQuery(dbName, objName, sortCol string, dir SortDirection, limit, offset int) string {
 	var b strings.Builder
 	b.WriteString("SELECT * FROM ")
-	b.WriteString(util.QuoteIdentifier(dbName))
-	b.WriteString(".")
-	b.WriteString(util.QuoteIdentifier(objName))
+	b.WriteString(quoteActiveTable(dbName, activeGridSchema, objName))
 
 	if sortCol != "" && dir != SortNone {
 		b.WriteString(" ORDER BY ")
-		b.WriteString(util.QuoteIdentifier(sortCol))
+		b.WriteString(quoteIdent(sortCol))
 		b.WriteString(" ")
 		b.WriteString(dir.SQLKeyword())
 	}
@@ -158,7 +156,7 @@ func ApplySortToSQLQuery(baseQuery, sortCol string, dir SortDirection) (string, 
 		return trimmed, true
 	}
 
-	orderClause := fmt.Sprintf("ORDER BY %s %s", util.QuoteIdentifier(sortCol), dir.SQLKeyword())
+	orderClause := fmt.Sprintf("ORDER BY %s %s", quoteIdent(sortCol), dir.SQLKeyword())
 
 	// If query contains top-level UNION/INTERSECT/EXCEPT, wrap it in a derived table cleanly.
 	if hasTopLevelSetOperator(trimmed) {

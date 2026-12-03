@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"github.com/rivo/tview"
-	"mysql-tui/ui/schemaddl"
 	"strings"
 )
 
@@ -50,7 +49,7 @@ func filterTableList(
 
 	} else {
 		for _, obj := range allTable {
-			// Match type filter if present (supports proc, func, trig, view, table)
+			// Match type filter if present (supports proc, func, trig, view, matview, table)
 			if typeFilter != "" {
 				tf := strings.ToLower(typeFilter)
 				ot := strings.ToLower(obj.Type)
@@ -59,94 +58,20 @@ func filterTableList(
 					(tf == "func" && ot == "function") ||
 					(tf == "trig" && ot == "trigger") ||
 					(tf == "view" && ot == "view") ||
+					((tf == "matview" || tf == "mview") && ot == "matview") ||
 					(tf == "table" && ot == "table")
 				if !match {
 					continue
 				}
 			}
 
-			// Match name
-			if strings.Contains(strings.ToLower(obj.Name), search) {
-				objName := obj.Name
-				objType := obj.Type
-
-				cleanName := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(obj.Type), obj.Name)
+			// Match name (including schema prefix when present)
+			displayName := obj.DisplayName()
+			if strings.Contains(strings.ToLower(displayName), search) {
+				curObj := obj
+				cleanName := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(curObj.Type), displayName)
 				list.AddItem(cleanName, "Press Enter to use", 0, func() {
-					if isQueryRunning.Load() {
-						CancelActiveQuery()
-					}
-					activeGridObject = objName
-					activeGridObjectType = objType
-					activeGridDBName = dbName
-					currentGridPage = 0
-
-					switch objType {
-					case "TABLE", "VIEW":
-						openTableOrView(app, db, queryBox, dataTable, dbName, objName, objType)
-
-					case "PROCEDURE":
-						query := `SELECT routine_name, data_type, is_deterministic, security_type, definer, routine_definition 
-					FROM INFORMATION_SCHEMA.ROUTINES
-					WHERE ROUTINE_NAME = '` + objName + `'
-					AND ROUTINE_SCHEMA = '` + dbName + `' AND ROUTINE_TYPE = 'PROCEDURE';`
-
-						routineDefinition, err := schemaddl.ExeQueryToData(db, objName, query, dbName, "PROCEDURE")
-						if err != nil {
-							showErrorModal(app, mainFlex, "Failed to execute query: "+err.Error())
-							return
-						}
-
-						setEditorText(queryBox, routineDefinition)
-						if activeSQLEditor != nil {
-							app.SetFocus(activeSQLEditor.Editor)
-						} else {
-							app.SetFocus(queryBox)
-						}
-
-					case "FUNCTION":
-						query := `SELECT routine_name, data_type, is_deterministic, security_type, definer, routine_definition 
-					FROM INFORMATION_SCHEMA.ROUTINES
-					WHERE ROUTINE_NAME = '` + objName + `'
-					AND ROUTINE_SCHEMA = '` + dbName + `' AND ROUTINE_TYPE = 'FUNCTION';`
-						routineDefinition, err := schemaddl.ExeQueryToData(db, objName, query, dbName, "FUNCTION")
-						if err != nil {
-							showErrorModal(app, mainFlex, "Failed to execute query: "+err.Error())
-							return
-						}
-
-						setEditorText(queryBox, routineDefinition)
-						if activeSQLEditor != nil {
-							app.SetFocus(activeSQLEditor.Editor)
-						} else {
-							app.SetFocus(queryBox)
-						}
-
-					case "TRIGGER":
-						definition, err := schemaddl.GetTriggerDDL(db, dbName, objName)
-						if err != nil {
-							showErrorModal(app, mainFlex, "Failed to fetch trigger: "+err.Error())
-							return
-						}
-						setEditorText(queryBox, definition)
-						if activeSQLEditor != nil {
-							app.SetFocus(activeSQLEditor.Editor)
-						} else {
-							app.SetFocus(queryBox)
-						}
-
-					case "EVENT":
-						definition, err := schemaddl.GetEventDDL(db, dbName, objName)
-						if err != nil {
-							showErrorModal(app, mainFlex, "Failed to fetch event: "+err.Error())
-							return
-						}
-						setEditorText(queryBox, definition)
-						if activeSQLEditor != nil {
-							app.SetFocus(activeSQLEditor.Editor)
-						} else {
-							app.SetFocus(queryBox)
-						}
-					}
+					activateSchemaObject(app, db, queryBox, dataTable, dbName, curObj)
 				})
 			}
 		}

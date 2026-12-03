@@ -294,17 +294,20 @@ func FormatRowAsSQLInsert(data *RowCopyData) string {
 	if tblName == "" {
 		tblName = "target_table"
 	}
-	target := util.QuoteIdentifier(tblName)
-	if data.DBName != "" && data.TableName != "" {
-		target = fmt.Sprintf("%s.%s", util.QuoteIdentifier(data.DBName), util.QuoteIdentifier(tblName))
+	target := quoteIdent(tblName)
+	if data.TableName != "" {
+		qualifier := activeTableQualifier(data.DBName, activeGridSchema)
+		if qualifier != "" {
+			target = quoteQualified(qualifier, tblName)
+		}
 	}
 
 	quotedCols := make([]string, len(data.Columns))
 	valLiterals := make([]string, len(data.Columns))
 	for i, col := range data.Columns {
-		quotedCols[i] = util.QuoteIdentifier(col)
+		quotedCols[i] = quoteIdent(col)
 		if i < len(data.Cells) && data.Cells[i] != nil && !data.Cells[i].IsNull() {
-			valLiterals[i] = util.FormatSQLValueLiteral(data.Cells[i].Value())
+			valLiterals[i] = formatSQLLiteral(data.Cells[i].Value())
 		} else {
 			valLiterals[i] = "NULL"
 		}

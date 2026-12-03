@@ -128,7 +128,7 @@ func executeBatchAsync(app *tview.Application, db *sql.DB, rawScript string, chu
 				finishBatchExecution(app, thisSeq, records, time.Since(startTime), table, onComplete)
 				return
 			}
-			_ = tx.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&serverThread)
+			serverThread = querySessionPID(ctx, tx)
 			if serverThread > 0 {
 				activeQueryConnID.Store(serverThread)
 			}
@@ -147,7 +147,7 @@ func executeBatchAsync(app *tview.Application, db *sql.DB, rawScript string, chu
 			}
 			defer conn.Close()
 
-			_ = conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&serverThread)
+			serverThread = querySessionPID(ctx, conn)
 			if serverThread > 0 {
 				activeQueryConnID.Store(serverThread)
 			}
@@ -178,7 +178,7 @@ func executeBatchChunk(ctx context.Context, tx *sql.Tx, conn *sql.Conn, chunk SQ
 		Status: "OK",
 	}
 
-	isExec := chunk.IsMutation || strings.EqualFold(chunk.StatementType, "USE")
+	isExec := (chunk.IsMutation && !HasReturningClause(chunk.SQL)) || strings.EqualFold(chunk.StatementType, "USE")
 	stmtResult := &QueryResult{
 		IsMutation:    chunk.IsMutation,
 		StatementType: chunk.StatementType,
@@ -226,6 +226,9 @@ func executeBatchChunk(ctx context.Context, tx *sql.Tx, conn *sql.Conn, chunk SQ
 	var err error
 	if tx != nil {
 		rows, err = tx.QueryContext(ctx, chunk.SQL)
+		if err == nil && chunk.IsMutation {
+			RecordMutationInTx(chunk.SQL, fmt.Sprintf("SQL Batch #%d", chunk.Index))
+		}
 	} else {
 		rows, err = conn.QueryContext(ctx, chunk.SQL)
 	}

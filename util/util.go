@@ -113,14 +113,25 @@ func FormatSQLValueLiteral(val string) string {
 
 // BuildForeignKeyTargetQuery constructs a SELECT query targeting the referenced row(s) of a foreign key.
 func BuildForeignKeyTargetQuery(ref ForeignKeyRef, val string) string {
-	targetTable := QuoteIdentifier(ref.ReferencedTable)
+	return BuildForeignKeyTargetQueryWithQuote(ref, val, QuoteIdentifier, FormatSQLValueLiteral)
+}
+
+// BuildForeignKeyTargetQueryWithQuote builds a dialect-aware FK target query using custom quote/literal functions.
+func BuildForeignKeyTargetQueryWithQuote(ref ForeignKeyRef, val string, quoteFn func(string) string, litFn func(string) string) string {
+	if quoteFn == nil {
+		quoteFn = QuoteIdentifier
+	}
+	if litFn == nil {
+		litFn = FormatSQLValueLiteral
+	}
+	targetTable := quoteFn(ref.ReferencedTable)
 	if ref.ReferencedSchema != "" {
-		targetTable = QuoteIdentifier(ref.ReferencedSchema) + "." + targetTable
+		targetTable = quoteFn(ref.ReferencedSchema) + "." + targetTable
 	}
 	return fmt.Sprintf("SELECT * FROM %s WHERE %s = %s LIMIT 100",
 		targetTable,
-		QuoteIdentifier(ref.ReferencedColumn),
-		FormatSQLValueLiteral(val),
+		quoteFn(ref.ReferencedColumn),
+		litFn(val),
 	)
 }
 

@@ -62,6 +62,7 @@ func SplitSQLStatements(script string) []SQLStatementChunk {
 	inBacktick := false
 	inLineComment := false
 	inBlockComment := false
+	dollarTag := ""
 
 	emitChunk := func() {
 		raw := strings.TrimSpace(buf.String())
@@ -110,7 +111,7 @@ func SplitSQLStatements(script string) []SQLStatementChunk {
 		c := script[i]
 
 		// Track client-side DELIMITER directive when starting a fresh statement buffer
-		if !inSingleQuote && !inDoubleQuote && !inBacktick && !inLineComment && !inBlockComment && StripLeadingSQLComments(buf.String()) == "" {
+		if !inSingleQuote && !inDoubleQuote && !inBacktick && !inLineComment && !inBlockComment && dollarTag == "" && StripLeadingSQLComments(buf.String()) == "" {
 			lineEnd := strings.IndexByte(script[i:], '\n')
 			var lineSlice string
 			if lineEnd == -1 {
@@ -213,6 +214,24 @@ func SplitSQLStatements(script string) []SQLStatementChunk {
 			continue
 		}
 
+		// Handle active PostgreSQL dollar-quoted string ($tag$...$tag$ or $$...$$)
+		if dollarTag != "" {
+			if strings.HasPrefix(script[i:], dollarTag) {
+				buf.WriteString(dollarTag)
+				i += len(dollarTag)
+				lastTokenLine = line
+				dollarTag = ""
+				continue
+			}
+			buf.WriteByte(c)
+			if c == '\n' {
+				line++
+			}
+			lastTokenLine = line
+			i++
+			continue
+		}
+
 		// Handle active backtick identifier (`...`)
 		if inBacktick {
 			buf.WriteByte(c)
@@ -289,6 +308,13 @@ func SplitSQLStatements(script string) []SQLStatementChunk {
 			i++
 			continue
 		}
+		if tag, ok := matchDollarQuoteTag(script, i); ok {
+			dollarTag = tag
+			markSQLTokenLine(line)
+			buf.WriteString(tag)
+			i += len(tag)
+			continue
+		}
 
 		buf.WriteByte(c)
 		if !unicode.IsSpace(rune(c)) {
@@ -302,6 +328,37 @@ func SplitSQLStatements(script string) []SQLStatementChunk {
 
 	emitChunk()
 	return chunks
+}
+
+// matchDollarQuoteTag recognizes PostgreSQL dollar-quoting delimiters (`$$` or `$tag$`),
+// returning the full tag and true if found at idx. Positional params (`$1`) return false.
+func matchDollarQuoteTag(s string, idx int) (string, bool) {
+	if idx < 0 || idx >= len(s) || s[idx] != '$' {
+		return "", false
+	}
+	n := len(s)
+	if idx+1 < n && s[idx+1] == '$' {
+		return "$$", true
+	}
+	if idx+1 >= n {
+		return "", false
+	}
+	first := rune(s[idx+1])
+	if !unicode.IsLetter(first) && first != '_' {
+		return "", false
+	}
+	j := idx + 2
+	for j < n {
+		r := rune(s[j])
+		if r == '$' {
+			return s[idx : j+1], true
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			return "", false
+		}
+		j++
+	}
+	return "", false
 }
 
 // parseDelimiterDirective checks whether a trimmed line is a client-side `DELIMITER <token>` command.

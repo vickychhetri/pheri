@@ -2,13 +2,12 @@
 package ui
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
-	"log"
 	"mysql-tui/phhistory"
-	"mysql-tui/ui/schemaddl"
 	"mysql-tui/util"
 	"os"
 	"strings"
@@ -22,13 +21,52 @@ var tableList *tview.List
 var allDatabases []string
 var activeSQLEditor *SQLEditor
 
-// var allTables []string
+// DBObject represents a database schema object (table, view, materialized view, routine, trigger, event).
 type DBObject struct {
-	Name string
-	Type string
+	Schema string
+	Name   string
+	Type   string
+}
+
+// DisplayName returns schema.name when Schema is set (PostgreSQL), or Name otherwise (MySQL).
+func (o DBObject) DisplayName() string {
+	if o.Schema != "" {
+		return o.Schema + "." + o.Name
+	}
+	return o.Name
 }
 
 var allTables []DBObject
+var activeGridSchema string
+
+// activateSchemaObject opens a table/view/matview in the Data Grid or loads routine/trigger/event DDL into the editor.
+func activateSchemaObject(app *tview.Application, db *sql.DB, queryBox *tview.TextArea, grid *tview.Table, dbName string, obj DBObject) {
+	if isQueryRunning.Load() {
+		CancelActiveQuery()
+	}
+	activeGridSchema = obj.Schema
+	activeGridObject = obj.Name
+	activeGridObjectType = obj.Type
+	activeGridDBName = dbName
+	currentGridPage = 0
+
+	switch obj.Type {
+	case "TABLE", "VIEW", "MATVIEW":
+		openTableOrView(app, db, queryBox, grid, dbName, obj.Name, obj.Type)
+	default:
+		ddl, err := fetchObjectDDL(db, dbName, obj)
+		if err != nil {
+			showErrorModal(app, mainFlex, fmt.Sprintf("Failed to fetch %s: %v", strings.ToLower(obj.Type), err))
+			return
+		}
+		setEditorText(queryBox, ddl)
+		if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
+			app.SetFocus(activeSQLEditor.Editor)
+		} else if queryBox != nil {
+			app.SetFocus(queryBox)
+		}
+	}
+}
 
 var mainFlex *tview.Flex
 var activeQueryPanel *tview.Flex
@@ -162,8 +200,8 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 	loadIcon := " Load "
 	exitIcon := " Exit "
 
-	// Use selected DB
-	_, err := db.Exec("USE " + util.QuoteIdentifier(dbName))
+	// Use selected DB (MySQL runs USE <db>; PostgreSQL opens a pool to dbName)
+	nextDB, err := switchActiveDatabase(db, dbName)
 	if err != nil {
 		modal := tview.NewModal().
 			SetText("Failed to use DB: " + err.Error()).
@@ -174,8 +212,10 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		app.SetRoot(modal, true)
 		return
 	}
+	db = nextDB
 	activeGridDB = db
 	activeGridDBName = dbName
+	activeGridSchema = ""
 	ActiveLoginDB = db
 	ActiveScreen = "browser"
 
@@ -191,21 +231,13 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		StyleBox(dataBaseList.Box, "Databases", false)
 	})
 
-	queryAllDB := `SHOW DATABASES;`
-
 	allDatabases = nil
-	dbRows, err := db.Query(queryAllDB)
-	if err != nil {
-		dataBaseList.AddItem("  Error: "+err.Error(), "", 0, nil)
+	dbNames, dbErr := listDatabases(context.Background(), db)
+	if dbErr != nil {
+		dataBaseList.AddItem("  Error: "+dbErr.Error(), "", 0, nil)
 	} else {
-		defer dbRows.Close()
-		var dbNameli string
-		for dbRows.Next() {
-			if err := dbRows.Scan(&dbNameli); err != nil {
-				log.Println("DB Fetch Error!")
-				continue
-			}
-			allDatabases = append(allDatabases, dbNameli)
+		allDatabases = append(allDatabases, dbNames...)
+		for _, dbNameli := range dbNames {
 			currentDBName := dbNameli
 			dbItemLabel := "  " + currentDBName
 			if currentDBName == dbName {
@@ -231,123 +263,23 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		StyleBox(tableList.Box, "Schema Objects", false)
 	})
 
-	queryAllStructure := `
-						SELECT table_name AS name, 'TABLE' AS type 
-						FROM information_schema.tables 
-						WHERE table_schema = '` + dbName + `' AND table_type = 'BASE TABLE'
-
-						UNION ALL
-
-						SELECT table_name AS name, 'VIEW' AS type 
-						FROM information_schema.tables 
-						WHERE table_schema = '` + dbName + `' AND table_type = 'VIEW'
-
-						UNION ALL
-
-						SELECT routine_name AS name, 'PROCEDURE' AS type 
-						FROM information_schema.routines 
-						WHERE routine_schema = '` + dbName + `' AND routine_type = 'PROCEDURE'
-
-						UNION ALL
-
-						SELECT routine_name AS name, 'FUNCTION' AS type 
-						FROM information_schema.routines 
-						WHERE routine_schema = '` + dbName + `' AND routine_type = 'FUNCTION'
-
-						UNION ALL
-
-						SELECT trigger_name AS name, 'TRIGGER' AS type 
-						FROM information_schema.triggers 
-						WHERE trigger_schema = '` + dbName + `'
-
-						UNION ALL
-
-						SELECT event_name AS name, 'EVENT' AS type 
-						FROM information_schema.events 
-						WHERE event_schema = '` + dbName + `';`
-
-	util.SaveLog("queryAllStructure: " + queryAllStructure)
-	rows, err := db.Query(queryAllStructure)
-	if err != nil {
-		tableList.AddItem("Error: "+err.Error(), "", 0, nil)
-	} else {
-		defer rows.Close()
-		// var tableName string
+	objs, objErr := listSchemaObjects(context.Background(), db, dbName)
+	{
 		// Define queryBox outside the callback functions so it is in the scope
 		var queryBox *tview.TextArea
 
-		var name, objectType string
-		allTables = []DBObject{}
-		for rows.Next() {
-			// rows.Scan(&name, &objectType)
-			if err := rows.Scan(&name, &objectType); err != nil {
-				log.Println("Scan error:", err)
-				continue
+		if objErr != nil {
+			tableList.AddItem("Error: "+objErr.Error(), "", 0, nil)
+			allTables = nil
+		} else {
+			allTables = objs
+			for _, obj := range objs {
+				curObj := obj
+				tableLabel := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(curObj.Type), curObj.DisplayName())
+				tableList.AddItem(tableLabel, "Press Enter to use", 0, func() {
+					activateSchemaObject(app, db, queryBox, dataTable, dbName, curObj)
+				})
 			}
-
-			allTables = append(allTables, DBObject{Name: name, Type: objectType})
-			//rows.Scan(&tableName)
-			currentName := name
-			currentobjectType := objectType
-			tableLabel := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(objectType), name)
-			tableList.AddItem(tableLabel, "Press Enter to use", 0, func() {
-				if isQueryRunning.Load() {
-					CancelActiveQuery()
-				}
-				activeGridObject = currentName
-				activeGridObjectType = currentobjectType
-				activeGridDBName = dbName
-				currentGridPage = 0
-
-				switch currentobjectType {
-				case "PROCEDURE":
-					query := `SELECT routine_name, data_type, is_deterministic, security_type, definer, routine_definition
-					FROM INFORMATION_SCHEMA.ROUTINES
-					WHERE ROUTINE_NAME = '` + currentName + `'
-					AND ROUTINE_SCHEMA = '` + dbName + `' AND ROUTINE_TYPE = 'PROCEDURE';`
-					routineDefinition, err := schemaddl.ExeQueryToData(db, currentName, query, dbName, "PROCEDURE")
-					if err != nil {
-						showErrorModal(app, mainFlex, "Failed to fetch procedure: "+err.Error())
-						return
-					}
-					setEditorText(queryBox, routineDefinition)
-					app.SetFocus(activeSQLEditor.Editor)
-
-				case "FUNCTION":
-					query := `SELECT routine_name, data_type, is_deterministic, security_type, definer, routine_definition
-					FROM INFORMATION_SCHEMA.ROUTINES
-					WHERE ROUTINE_NAME = '` + currentName + `'
-					AND ROUTINE_SCHEMA = '` + dbName + `' AND ROUTINE_TYPE = 'FUNCTION';`
-					routineDefinition, err := schemaddl.ExeQueryToData(db, currentName, query, dbName, "FUNCTION")
-					if err != nil {
-						showErrorModal(app, mainFlex, "Failed to fetch function: "+err.Error())
-						return
-					}
-					setEditorText(queryBox, routineDefinition)
-					app.SetFocus(activeSQLEditor.Editor)
-
-				case "TRIGGER":
-					definition, err := schemaddl.GetTriggerDDL(db, dbName, currentName)
-					if err != nil {
-						showErrorModal(app, mainFlex, "Failed to fetch trigger: "+err.Error())
-						return
-					}
-					setEditorText(queryBox, definition)
-					app.SetFocus(activeSQLEditor.Editor)
-
-				case "EVENT":
-					definition, err := schemaddl.GetEventDDL(db, dbName, currentName)
-					if err != nil {
-						showErrorModal(app, mainFlex, "Failed to fetch event: "+err.Error())
-						return
-					}
-					setEditorText(queryBox, definition)
-					app.SetFocus(activeSQLEditor.Editor)
-
-				case "TABLE", "VIEW":
-					openTableOrView(app, db, queryBox, dataTable, dbName, currentName, currentobjectType)
-				}
-			})
 		}
 
 		// Initialize queryBox and dataText outside of the callback scope

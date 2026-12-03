@@ -295,3 +295,34 @@ func TestQueryResult_LastInsertIDReporting(t *testing.T) {
 		t.Errorf("expected RowsAffected 5, got %d", updateRes.RowsAffected)
 	}
 }
+
+func TestClassifySQLStatement_PostgresAndReturning(t *testing.T) {
+	tests := []struct {
+		query        string
+		wantMutation bool
+		wantType     string
+		wantReturn   bool
+	}{
+		{`INSERT INTO "public"."users" ("name") VALUES ('Ada') RETURNING id, name;`, true, "INSERT", true},
+		{`UPDATE "public"."users" SET active = false WHERE id = 1 RETURNING *;`, true, "UPDATE", true},
+		{`DELETE FROM "public"."users" WHERE id = 1 RETURNING id;`, true, "DELETE", true},
+		{`SELECT * FROM users WHERE note = 'returning value';`, false, "SELECT", false},
+		{`DO $$ BEGIN PERFORM 1; END $$;`, true, "ADMIN (DO)", false},
+		{`VACUUM ANALYZE "public"."users";`, true, "ADMIN (VACUUM)", false},
+		{`COMMENT ON TABLE "public"."users" IS 'accounts';`, true, "DDL (COMMENT)", false},
+		{`REFRESH MATERIALIZED VIEW "public"."mv_stats";`, true, "ADMIN (REFRESH)", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.query, func(t *testing.T) {
+			isMut, stmtType := ClassifySQLStatement(tc.query)
+			if isMut != tc.wantMutation || stmtType != tc.wantType {
+				t.Errorf("ClassifySQLStatement = (%v, %q), want (%v, %q)", isMut, stmtType, tc.wantMutation, tc.wantType)
+			}
+			if gotRet := HasReturningClause(tc.query); gotRet != tc.wantReturn {
+				t.Errorf("HasReturningClause = %v, want %v", gotRet, tc.wantReturn)
+			}
+		})
+	}
+}
+

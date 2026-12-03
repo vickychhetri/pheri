@@ -118,16 +118,17 @@ func ClassifySQLStatement(query string) (isMutation bool, stmtType string) {
 		return true, StmtReplace
 
 	// DDL mutations
-	case "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME":
+	case "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COMMENT":
 		return true, StmtDDL + " (" + upperFirst + ")"
 
 	// TCL mutations
 	case "START", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT":
 		return true, StmtTCL + " (" + upperFirst + ")"
 
-	// Admin / Session / Table maintenance
+	// Admin / Session / Table maintenance (includes PostgreSQL VACUUM, REINDEX, CLUSTER, REFRESH, DO)
 	case "SET", "GRANT", "REVOKE", "LOCK", "UNLOCK", "FLUSH", "RESET",
-		"PURGE", "KILL", "OPTIMIZE", "ANALYZE", "REPAIR", "LOAD", "INSTALL", "UNINSTALL":
+		"PURGE", "KILL", "OPTIMIZE", "ANALYZE", "REPAIR", "LOAD", "INSTALL", "UNINSTALL",
+		"VACUUM", "REINDEX", "CLUSTER", "REFRESH", "DO":
 		return true, StmtAdmin + " (" + upperFirst + ")"
 
 	// Stored routine invocation (hybrid: may return rows or mutate)
@@ -138,6 +139,18 @@ func ClassifySQLStatement(query string) (isMutation bool, stmtType string) {
 		// Default to non-mutation query so standard QueryContext attempts to fetch rows
 		return false, upperFirst
 	}
+}
+
+// HasReturningClause reports whether a query contains a top-level RETURNING keyword
+// (used by PostgreSQL INSERT/UPDATE/DELETE ... RETURNING statements that produce rows).
+func HasReturningClause(query string) bool {
+	spans := scanTopLevelWords(query)
+	for _, sp := range spans {
+		if sp.word == "RETURNING" {
+			return true
+		}
+	}
+	return false
 }
 
 // extractFirstWord extracts the first contiguous word/token of a string.

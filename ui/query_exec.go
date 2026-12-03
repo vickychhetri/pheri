@@ -56,7 +56,7 @@ func CancelActiveQuery() {
 		go func(targetID uint64, targetDB *sql.DB) {
 			ctxKill, cancelKill := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancelKill()
-			_, _ = targetDB.ExecContext(ctxKill, fmt.Sprintf("KILL QUERY %d", targetID))
+			cancelSessionPID(ctxKill, targetDB, targetID)
 		}(connID, db)
 	}
 }
@@ -75,6 +75,8 @@ func IsQueryInterruptedError(err error, ctx context.Context) bool {
 	errLower := strings.ToLower(err.Error())
 	return strings.Contains(errLower, "interrupted") ||
 		strings.Contains(errLower, "1317") ||
+		strings.Contains(errLower, "57014") ||
+		strings.Contains(errLower, "canceling statement due to user request") ||
 		strings.Contains(errLower, "operation was canceled") ||
 		strings.Contains(errLower, "query execution was interrupted")
 }
@@ -229,9 +231,7 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 				})
 				return
 			}
-			var threadID uint64
-			idRow := tx.QueryRowContext(ctx, "SELECT CONNECTION_ID()")
-			if err := idRow.Scan(&threadID); err == nil && threadID > 0 {
+			if threadID := querySessionPID(ctx, tx); threadID > 0 {
 				activeQueryConnID.Store(threadID)
 				result.ServerThread = threadID
 			}
@@ -255,15 +255,14 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 			}
 			defer conn.Close()
 
-			var threadID uint64
-			idRow := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()")
-			if err := idRow.Scan(&threadID); err == nil && threadID > 0 {
+			if threadID := querySessionPID(ctx, conn); threadID > 0 {
 				activeQueryConnID.Store(threadID)
 				result.ServerThread = threadID
 			}
 		}
 
-		if isMutation {
+		useQueryRows := !isMutation || HasReturningClause(singleSQL)
+		if !useQueryRows {
 			var execRes sql.Result
 			var err error
 			if tx != nil {
@@ -296,6 +295,9 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 			var err error
 			if tx != nil {
 				rows, err = tx.QueryContext(ctx, singleSQL)
+				if err == nil && isMutation {
+					RecordMutationInTx(singleSQL, "SQL Editor")
+				}
 			} else {
 				rows, err = conn.QueryContext(ctx, singleSQL)
 			}
@@ -330,6 +332,32 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 	}()
 }
 
+// formatScannedCell converts arbitrary driver-returned values (MySQL RawBytes or pgx Go types)
+// into a display string and NULL indicator without dropping non-byte types like bool/time/UUID.
+func formatScannedCell(v interface{}) (string, bool) {
+	if v == nil {
+		return "", true
+	}
+	switch val := v.(type) {
+	case []byte:
+		if val == nil {
+			return "", true
+		}
+		return string(val), false
+	case string:
+		return val, false
+	case time.Time:
+		if val.Nanosecond() != 0 {
+			return val.Format("2006-01-02 15:04:05.999999"), false
+		}
+		return val.Format("2006-01-02 15:04:05"), false
+	case [16]byte:
+		return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", val[0:4], val[4:6], val[6:8], val[8:10], val[10:16]), false
+	default:
+		return fmt.Sprintf("%v", val), false
+	}
+}
+
 // scanRowsToQueryResult consumes sql.Rows into structured QueryResult cells, preserving NULL/EMPTY badges.
 func scanRowsToQueryResult(ctx context.Context, rows *sql.Rows, result *QueryResult) {
 	if rows == nil || result == nil {
@@ -345,10 +373,10 @@ func scanRowsToQueryResult(ctx context.Context, rows *sql.Rows, result *QueryRes
 		return
 	}
 
+	rawAny := make([]interface{}, len(cols))
 	scanValues := make([]interface{}, len(cols))
-	rawValues := make([]sql.RawBytes, len(cols))
-	for i := range rawValues {
-		scanValues[i] = &rawValues[i]
+	for i := range rawAny {
+		scanValues[i] = &rawAny[i]
 	}
 
 	for rows.Next() {
@@ -366,13 +394,14 @@ func scanRowsToQueryResult(ctx context.Context, rows *sql.Rows, result *QueryRes
 
 		rowStrings := make([]string, len(cols))
 		rawRow := make([]*string, len(cols))
-		for i, col := range rawValues {
-			if col == nil {
+		for i := range rawAny {
+			sVal, isNull := formatScannedCell(rawAny[i])
+			if isNull {
 				rawRow[i] = nil
 				rowStrings[i] = "[gray::i]NULL[-::-]"
 			} else {
-				sVal := string(col)
-				rawRow[i] = &sVal
+				cp := sVal
+				rawRow[i] = &cp
 				if sVal == "" {
 					rowStrings[i] = "[gray::i]EMPTY[-::-]"
 				} else {

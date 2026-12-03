@@ -2,11 +2,13 @@
 package ui
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"mysql-tui/util"
+	"time"
 )
 
 func showErrorModal(app *tview.Application, layout tview.Primitive, message string) {
@@ -31,16 +33,17 @@ func showErrorModal(app *tview.Application, layout tview.Primitive, message stri
 
 func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableName string) {
 	colTable := tview.NewTable().SetBorders(true)
-	StyleModalBox(colTable.Box, fmt.Sprintf("Columns of `%s`", tableName))
+	StyleModalBox(colTable.Box, fmt.Sprintf("Columns of %s", quoteIdent(tableName)))
 	StyleTable(colTable)
 
-	colQuery := fmt.Sprintf("SHOW COLUMNS FROM %s.%s", util.QuoteIdentifier(dbName), util.QuoteIdentifier(tableName))
-	rows, err := db.Query(colQuery)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	colMetas, err := fetchTableColumnsForEngine(ctx, db, dbName, activeGridSchema, tableName)
 	if err != nil {
 		showErrorModal(app, mainFlex, "Failed to inspect columns: "+err.Error())
 		return
 	}
-	defer rows.Close()
 
 	headers := []string{"Field", "Type", "Null", "Key", "Default", "Extra"}
 	for i, h := range headers {
@@ -50,29 +53,33 @@ func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableN
 			SetAlign(tview.AlignCenter))
 	}
 
-	rIdx := 1
-	for rows.Next() {
-		var field, typ, nullStr, keyStr, extraStr sql.NullString
-		var defStr sql.NullString
-		if err := rows.Scan(&field, &typ, &nullStr, &keyStr, &defStr, &extraStr); err == nil {
-			colTable.SetCell(rIdx, 0, tview.NewTableCell(" "+field.String+" ").SetTextColor(CurrentTheme.AccentSuccess))
-			colTable.SetCell(rIdx, 1, tview.NewTableCell(" "+typ.String+" ").SetTextColor(CurrentTheme.TextPrimary))
-			colTable.SetCell(rIdx, 2, tview.NewTableCell(" "+nullStr.String+" ").SetTextColor(CurrentTheme.TextSecondary))
-			colTable.SetCell(rIdx, 3, tview.NewTableCell(" "+keyStr.String+" ").SetTextColor(CurrentTheme.AccentPrimary))
-			colTable.SetCell(rIdx, 4, tview.NewTableCell(" "+defStr.String+" ").SetTextColor(CurrentTheme.TextSecondary))
-			colTable.SetCell(rIdx, 5, tview.NewTableCell(" "+extraStr.String+" ").SetTextColor(CurrentTheme.TextSecondary))
-			rIdx++
+	for idx, cm := range colMetas {
+		rIdx := idx + 1
+		nullStr := "NO"
+		if cm.IsNullable {
+			nullStr = "YES"
 		}
+		defStr := ""
+		if cm.HasDefault {
+			defStr = cm.DefaultValue
+		}
+		colType := cm.ColumnType
+		if colType == "" {
+			colType = cm.DataType
+		}
+		colTable.SetCell(rIdx, 0, tview.NewTableCell(" "+cm.Name+" ").SetTextColor(CurrentTheme.AccentSuccess))
+		colTable.SetCell(rIdx, 1, tview.NewTableCell(" "+colType+" ").SetTextColor(CurrentTheme.TextPrimary))
+		colTable.SetCell(rIdx, 2, tview.NewTableCell(" "+nullStr+" ").SetTextColor(CurrentTheme.TextSecondary))
+		colTable.SetCell(rIdx, 3, tview.NewTableCell(" "+cm.Key+" ").SetTextColor(CurrentTheme.AccentPrimary))
+		colTable.SetCell(rIdx, 4, tview.NewTableCell(" "+defStr+" ").SetTextColor(CurrentTheme.TextSecondary))
+		colTable.SetCell(rIdx, 5, tview.NewTableCell(" "+cm.Extra+" ").SetTextColor(CurrentTheme.TextSecondary))
 	}
 
 	idxTable := tview.NewTable().SetBorders(true)
-	StyleModalBox(idxTable.Box, fmt.Sprintf("Indexes of `%s`", tableName))
+	StyleModalBox(idxTable.Box, fmt.Sprintf("Indexes of %s", quoteIdent(tableName)))
 	StyleTable(idxTable)
 
-	idxQuery := fmt.Sprintf("SHOW INDEX FROM %s.%s", util.QuoteIdentifier(dbName), util.QuoteIdentifier(tableName))
-	idxRows, err := db.Query(idxQuery)
-	if err == nil {
-		defer idxRows.Close()
+	if idxRows, err := fetchTableIndexes(ctx, db, dbName, activeGridSchema, tableName); err == nil {
 		idxHeaders := []string{"Key_name", "Column_name", "Non_unique", "Index_type"}
 		for i, h := range idxHeaders {
 			idxTable.SetCell(0, i, tview.NewTableCell(" "+h+" ").
@@ -80,25 +87,12 @@ func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableN
 				SetBackgroundColor(CurrentTheme.HeaderBg).
 				SetAlign(tview.AlignCenter))
 		}
-		irIdx := 1
-		for idxRows.Next() {
-			cols, _ := idxRows.Columns()
-			scanVals := make([]interface{}, len(cols))
-			for i := range scanVals {
-				scanVals[i] = new(sql.NullString)
-			}
-			if scanErr := idxRows.Scan(scanVals...); scanErr == nil {
-				kName := scanVals[2].(*sql.NullString).String
-				cName := scanVals[4].(*sql.NullString).String
-				nuName := scanVals[1].(*sql.NullString).String
-				iType := scanVals[10].(*sql.NullString).String
-
-				idxTable.SetCell(irIdx, 0, tview.NewTableCell(" "+kName+" ").SetTextColor(CurrentTheme.AccentPrimary))
-				idxTable.SetCell(irIdx, 1, tview.NewTableCell(" "+cName+" ").SetTextColor(CurrentTheme.AccentSuccess))
-				idxTable.SetCell(irIdx, 2, tview.NewTableCell(" "+nuName+" ").SetTextColor(CurrentTheme.TextPrimary))
-				idxTable.SetCell(irIdx, 3, tview.NewTableCell(" "+iType+" ").SetTextColor(CurrentTheme.TextSecondary))
-				irIdx++
-			}
+		for i, row := range idxRows {
+			irIdx := i + 1
+			idxTable.SetCell(irIdx, 0, tview.NewTableCell(" "+row[0]+" ").SetTextColor(CurrentTheme.AccentPrimary))
+			idxTable.SetCell(irIdx, 1, tview.NewTableCell(" "+row[1]+" ").SetTextColor(CurrentTheme.AccentSuccess))
+			idxTable.SetCell(irIdx, 2, tview.NewTableCell(" "+row[2]+" ").SetTextColor(CurrentTheme.TextPrimary))
+			idxTable.SetCell(irIdx, 3, tview.NewTableCell(" "+row[3]+" ").SetTextColor(CurrentTheme.TextSecondary))
 		}
 	}
 
