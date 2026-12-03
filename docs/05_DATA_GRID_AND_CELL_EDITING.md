@@ -102,14 +102,12 @@ When examining columns containing long strings, JSON documents, stack traces, or
 
 ---
 
-## 5. Result Set Export Wizard (`showExportResultsModal`)
+## 5. Exporting Data from the Grid
 
-You can export the currently visible query result set directly from the grid:
+`Ctrl+E` (or `:export`) opens the **Selective Export Wizard** for the active database: pick tables and views and export them to `.sql.gz`, plain `.sql`, CSV or JSON. See [Backup & Restore → Selective Export Wizard](07_BACKUP_AND_RESTORE.md#3-selective-export-wizard-ctrle--export).
 
-1. Press `Ctrl+E` while the result grid is focused.
-2. Select your desired export format:
-   - **CSV (`.csv`)**: Comma-separated values with quoted fields and headers.
-   - **JSON (`.json`)**: Array of JSON objects mapped to column names.
-   - **Markdown Table (`.md`)**: Formatted GitHub-Flavored Markdown table ready for docs or pull requests.
-   - **SQL Insert Statements (`.sql`)**: Batch `INSERT INTO table_name VALUES (...)` scripts.
-3. Choose destination: Save to a local file or copy directly to system clipboard.
+Other ways to get data out of the grid:
+- `Ctrl+Shift+C` on a row: copy it as JSON, TSV or an `INSERT` statement.
+- `Ctrl+X` on an open table: export its DDL and data.
+
+> There is currently no export of an arbitrary query result set to CSV/JSON/Markdown. An older dialog for this was no longer reachable and was removed in PHERI-26.

@@ -45,12 +45,20 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 3. Never hijack Backspace or Delete in global capture so editing always works in all inputs and editors
+		// 3. Searchable Query History (Ctrl+H / :history). tcell reports Ctrl+H as KeyBackspace (both
+		// are 8), so it must be checked before rule 4 and only when Ctrl is really held outside text
+		// inputs; some terminals send 8 for the plain Backspace key, which must keep deleting.
+		if event.Key() == tcell.KeyCtrlH && event.Modifiers()&tcell.ModCtrl != 0 && !isInputFocused(app) {
+			showQueryHistoryModal(app, activeGridDB, activeSQLEditor)
+			return nil
+		}
+
+		// 4. Never hijack Backspace or Delete in global capture so editing always works in all inputs and editors
 		if event.Key() == tcell.KeyBackspace || event.Key() == tcell.KeyBackspace2 || event.Key() == tcell.KeyDelete {
 			return event
 		}
 
-		// 4. Ctrl+Q - Clean exit with transaction protection
+		// 5. Ctrl+Q - Clean exit with transaction protection
 		if event.Key() == tcell.KeyCtrlQ {
 			if GetUncommittedTxCount() > 0 {
 				PromptUncommittedChangesModal(app, "exit Pheri",
@@ -72,7 +80,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 5. Help (F1 / '?')
+		// 6. Help (F1 / '?')
 		if event.Key() == tcell.KeyF1 {
 			ShowComprehensiveHelpModal(app)
 			return nil
@@ -84,13 +92,13 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			}
 		}
 
-		// 6. Auto-Commit Toggle (F2 / :autocommit)
+		// 7. Auto-Commit Toggle (F2 / :autocommit)
 		if event.Key() == tcell.KeyF2 {
 			ToggleAutoCommit(app, activeGridDB)
 			return nil
 		}
 
-		// 7. Schema Inspector (F3)
+		// 8. Schema Inspector (F3)
 		if event.Key() == tcell.KeyF3 {
 			if activeGridObject != "" && activeGridDBName != "" {
 				showSchemaInspectorModal(app, activeGridDB, activeGridDBName, activeGridObject)
@@ -100,7 +108,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 8. Live Process Manager (F4)
+		// 9. Live Process Manager (F4)
 		if event.Key() == tcell.KeyF4 {
 			if activeGridDB != nil {
 				ShowProcessListModal(app, activeGridDB)
@@ -108,7 +116,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 9. Run SQL Query (F5 / Ctrl+R)
+		// 10. Run SQL Query (F5 / Ctrl+R)
 		if event.Key() == tcell.KeyF5 || event.Key() == tcell.KeyCtrlR {
 			if activeSQLEditor != nil {
 				activeSQLEditor.OnExecute(activeSQLEditor.GetExecutableText())
@@ -116,7 +124,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			}
 		}
 
-		// 10. Real-Time Health Dashboard (F6)
+		// 11. Real-Time Health Dashboard (F6)
 		if event.Key() == tcell.KeyF6 {
 			if activeGridDB != nil {
 				showHealthDashboardModal(app, activeGridDB)
@@ -124,7 +132,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 11. Schema Diff & Migration Generator (F7)
+		// 12. Schema Diff & Migration Generator (F7)
 		if event.Key() == tcell.KeyF7 {
 			if activeGridDB != nil && activeGridDBName != "" {
 				showSchemaDiffModal(app, activeGridDB, activeGridDBName)
@@ -132,7 +140,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 12. High-Speed Parallel Worker Export (Ctrl+W or F8)
+		// 13. High-Speed Parallel Worker Export (Ctrl+W or F8)
 		if event.Key() == tcell.KeyCtrlW || event.Key() == tcell.KeyF8 {
 			if activeGridDB != nil && activeGridDBName != "" {
 				ShowParallelWorkerExportModal(app, activeGridDB, activeGridDBName)
@@ -140,7 +148,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 13. Database Import Wizard (F9)
+		// 14. Database Import Wizard (F9)
 		if event.Key() == tcell.KeyF9 {
 			if activeGridDB != nil && activeGridDBName != "" {
 				ShowImportWizardModal(app, activeGridDB, activeGridDBName)
@@ -148,7 +156,7 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 14. Explicit Transaction Commit (F10 / :commit)
+		// 15. Explicit Transaction Commit (F10 / :commit)
 		if event.Key() == tcell.KeyF10 && (event.Modifiers()&tcell.ModShift == 0) {
 			if count, err := CommitActiveTx(app); err == nil && count > 0 {
 				updateFooterText(fmt.Sprintf("Committed %d mutation(s) to database.", count))
@@ -156,22 +164,15 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
-		// 15. Explicit Transaction Rollback (Shift+F10 / F22 / Alt+Backspace)
+		// 16. Explicit Transaction Rollback (Shift+F10 / F22)
 		if (event.Key() == tcell.KeyF10 && (event.Modifiers()&tcell.ModShift != 0)) ||
-			event.Key() == tcell.KeyF22 ||
-			(event.Key() == tcell.KeyBackspace && (event.Modifiers()&tcell.ModAlt != 0)) {
+			event.Key() == tcell.KeyF22 {
 			if count, err := RollbackActiveTx(app); err == nil && count > 0 {
 				updateFooterText(fmt.Sprintf("Rolled back %d mutation(s).", count))
 				if activeGridDB != nil && activeGridQuery != "" && dataTable != nil {
 					ExecuteQueryAsync(app, activeGridDB, activeGridQuery, dataTable, nil)
 				}
 			}
-			return nil
-		}
-
-		// 16. Searchable Query History (Ctrl+H / :history)
-		if event.Key() == tcell.KeyCtrlH {
-			showQueryHistoryModal(app, activeGridDB, activeSQLEditor)
 			return nil
 		}
 

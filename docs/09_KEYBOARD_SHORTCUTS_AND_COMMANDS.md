@@ -38,7 +38,7 @@ This document is a complete reference of all keyboard shortcuts, function key ho
 | :--- | :--- | :--- |
 | `Enter` | Open inline cell editor (on tables with a Primary Key). | Grid |
 | `i` | Open Deep Cell Inspector (formatted JSON, full text, or Hex view). | Grid |
-| `Ctrl+E` | Open Result Set Export Wizard (export rows to CSV, JSON, Markdown, or SQL). | Grid |
+| `Ctrl+E` | Open Selective Export Wizard (tables/views to `.sql.gz`, `.sql`, CSV, or JSON). | Grid |
 | `Ctrl+N` / `]` | Navigate to Next Page (+100 rows). | Grid |
 | `Ctrl+B` / `[` | Navigate to Previous Page (-100 rows). | Grid |
 | `PgUp` / `PgDn` | Rapidly scroll visible rows up or down. | Grid |
@@ -69,7 +69,7 @@ This document is a complete reference of all keyboard shortcuts, function key ho
 | **`F7`** | `:diff` / `:migrate`| Open Schema Diff and Verification SQL Generator. |
 | **`F8`** / `Ctrl+W` | `:export` | Launch High-Speed Multi-Threaded Parallel Worker Export. |
 | **`F9`** | `:import` | Open Step-by-Step Database Import Wizard. |
-| `Ctrl+H` | `:history` | Open Searchable Query History Explorer & Editor Restorer. |
+| `Ctrl+H` | `:history` | Open Searchable Query History Explorer & Editor Restorer. Works outside text inputs on Windows; on most Linux/macOS terminals Ctrl+H is indistinguishable from Backspace, so use `:history`. |
 | `Ctrl+E` | `:export` | Open Selective Schema Object Export Wizard. |
 | `Ctrl+Y` | — | Quick export entire schema to `.sql.gz`. |
 

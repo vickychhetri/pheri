@@ -7,7 +7,6 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"mysql-tui/util"
-	"strings"
 )
 
 func showErrorModal(app *tview.Application, layout tview.Primitive, message string) {
@@ -140,15 +139,4 @@ func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableN
 	})
 
 	app.SetRoot(layout, true).SetFocus(colTable)
-}
-
-func showHelpModal(app *tview.Application) {
-	ShowComprehensiveHelpModal(app)
-}
-
-// Remove formatting codes like [::b]
-func stripFormatting(s string) string {
-	s = strings.ReplaceAll(s, "[::b]", "")
-	s = strings.ReplaceAll(s, "[::u]", "")
-	return s
 }
