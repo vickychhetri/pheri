@@ -70,6 +70,34 @@ func listDatabases(ctx context.Context, db *sql.DB) ([]string, error) {
 	return names, rows.Err()
 }
 
+// listSchemas returns accessible user schemas on PostgreSQL (public first).
+func listSchemas(ctx context.Context, db *sql.DB) ([]string, error) {
+	if db == nil || activeEngine() != dbs.EnginePostgres {
+		return nil, nil
+	}
+	query := `
+		SELECT nspname
+		FROM pg_catalog.pg_namespace
+		WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+		  AND nspname NOT LIKE 'pg_temp_%'
+		  AND nspname NOT LIKE 'pg_toast_temp_%'
+		ORDER BY (nspname = 'public') DESC, nspname;`
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var schemas []string
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil {
+			schemas = append(schemas, name)
+		}
+	}
+	return schemas, rows.Err()
+}
+
 // listSchemaObjects loads tables, views, materialized views, routines, triggers, and events
 // for the active database using engine-appropriate system catalogs.
 func listSchemaObjects(ctx context.Context, db *sql.DB, dbName string) ([]DBObject, error) {
@@ -78,38 +106,43 @@ func listSchemaObjects(ctx context.Context, db *sql.DB, dbName string) ([]DBObje
 	}
 	if activeEngine() == dbs.EnginePostgres {
 		query := `
-			SELECT n.nspname, c.relname,
-				CASE c.relkind
-					WHEN 'v' THEN 'VIEW'
-					WHEN 'm' THEN 'MATVIEW'
-					ELSE 'TABLE'
-				END AS obj_type
-			FROM pg_catalog.pg_class c
-			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-			  AND n.nspname NOT LIKE 'pg_temp_%'
-			  AND n.nspname NOT LIKE 'pg_toast_temp_%'
-			  AND c.relkind IN ('r', 'p', 'v', 'm')
+			SELECT schema_name, obj_name, obj_type FROM (
+				SELECT n.nspname AS schema_name, c.relname AS obj_name,
+					CASE c.relkind
+						WHEN 'v' THEN 'VIEW'
+						WHEN 'm' THEN 'MATVIEW'
+						ELSE 'TABLE'
+					END AS obj_type
+				FROM pg_catalog.pg_class c
+				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+				  AND n.nspname NOT LIKE 'pg_temp_%'
+				  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+				  AND c.relkind IN ('r', 'p', 'v', 'm')
 
-			UNION ALL
+				UNION ALL
 
-			SELECT n.nspname, p.proname,
-				CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS obj_type
-			FROM pg_catalog.pg_proc p
-			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-			  AND p.prokind IN ('f', 'p')
+				SELECT n.nspname AS schema_name, p.proname AS obj_name,
+					CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS obj_type
+				FROM pg_catalog.pg_proc p
+				JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+				WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+				  AND n.nspname NOT LIKE 'pg_temp_%'
+				  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+				  AND p.prokind IN ('f', 'p')
 
-			UNION ALL
+				UNION ALL
 
-			SELECT n.nspname, t.tgname, 'TRIGGER' AS obj_type
-			FROM pg_catalog.pg_trigger t
-			JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-			  AND NOT t.tgisinternal
-
-			ORDER BY 1 = 'public' DESC, 1, 3, 2;
+				SELECT n.nspname AS schema_name, t.tgname AS obj_name, 'TRIGGER' AS obj_type
+				FROM pg_catalog.pg_trigger t
+				JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+				  AND n.nspname NOT LIKE 'pg_temp_%'
+				  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+				  AND NOT t.tgisinternal
+			) AS catalog_objects
+			ORDER BY (schema_name = 'public') DESC, schema_name, obj_type, obj_name;
 		`
 		rows, err := db.QueryContext(ctx, query)
 		if err != nil {
@@ -297,11 +330,12 @@ func fetchPrimaryKeyColumns(ctx context.Context, db *sql.DB, dbName, schemaName,
 			FROM pg_catalog.pg_index i
 			JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+			JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+			JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
 			WHERE n.nspname = $1
 			  AND c.relname = $2
 			  AND i.indisprimary
-			ORDER BY array_position(i.indkey, a.attnum)
+			ORDER BY k.ord
 		`
 		rows, err := db.QueryContext(ctx, query, schema, tableName)
 		if err != nil {
@@ -374,13 +408,13 @@ func fetchTableColumnsForEngine(ctx context.Context, db *sql.DB, dbName, schemaN
 		query := `
 			SELECT
 				a.attname,
-				c.data_type,
+				COALESCE(c.data_type, pg_catalog.format_type(a.atttypid, -1)),
 				pg_catalog.format_type(a.atttypid, a.atttypmod),
 				c.is_nullable,
 				c.column_default,
 				CASE
-					WHEN a.attidentity IN ('a', 'd') THEN 'identity'
-					WHEN a.attgenerated <> '' THEN 'generated'
+					WHEN a.attidentity::text IN ('a', 'd') THEN 'identity'
+					WHEN a.attgenerated::text <> '' THEN 'generated'
 					WHEN COALESCE(c.column_default, '') ILIKE 'nextval(%' THEN 'auto_increment'
 					ELSE ''
 				END AS extra,

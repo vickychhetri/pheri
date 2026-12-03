@@ -339,7 +339,7 @@ func showAboutModal(app *tview.Application) {
  [gray]Repository: https://github.com/vickychhetri/pheri[-::-]
 
  [aqua::b]About Pheri[-::-]
- Pheri is a high-performance terminal user interface (TUI) for MySQL written in Go.
+ Pheri is a high-performance terminal user interface (TUI) for MySQL & PostgreSQL written in Go.
  It gives software engineers and DBAs an interactive, keyboard-driven console
  with instant query cancellation, real-time DevOps diagnostics, execution plan
  analysis, schema migrations, and high-speed backups without leaving the terminal.
@@ -555,6 +555,12 @@ func focusNextPanel(app *tview.Application) {
 	}
 	f := app.GetFocus()
 	if f == nil || f == dataTable {
+		if schemaList != nil {
+			app.SetFocus(schemaList)
+		} else if tableList != nil {
+			app.SetFocus(tableList)
+		}
+	} else if f == schemaList {
 		if tableList != nil {
 			app.SetFocus(tableList)
 		}

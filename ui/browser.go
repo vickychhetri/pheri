@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
 	"mysql-tui/util"
 	"os"
@@ -17,9 +18,22 @@ var dataTable *tview.Table
 var resultsContainer *tview.Flex
 var resultTabBar *tview.TextView
 var dataBaseList *tview.List
+var schemaList *tview.List
 var tableList *tview.List
 var allDatabases []string
+var allSchemas []string
+var activeSchemaFilter string
 var activeSQLEditor *SQLEditor
+
+func schemaObjectsPanelTitle() string {
+	if activeEngine() == dbs.EnginePostgres {
+		if activeSchemaFilter != "" {
+			return fmt.Sprintf("Schema Objects (%s)", activeSchemaFilter)
+		}
+		return "Schema Objects (All)"
+	}
+	return "Schema Objects"
+}
 
 // DBObject represents a database schema object (table, view, materialized view, routine, trigger, event).
 type DBObject struct {
@@ -200,6 +214,11 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 	loadIcon := " Load "
 	exitIcon := " Exit "
 
+	// Cancel running queries before potentially replacing the underlying pool
+	if isQueryRunning.Load() {
+		CancelActiveQuery()
+	}
+
 	// Use selected DB (MySQL runs USE <db>; PostgreSQL opens a pool to dbName)
 	nextDB, err := switchActiveDatabase(db, dbName)
 	if err != nil {
@@ -212,10 +231,16 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		app.SetRoot(modal, true)
 		return
 	}
+	if nextDB != db {
+		ResetTransactionState()
+	}
 	db = nextDB
 	activeGridDB = db
 	activeGridDBName = dbName
 	activeGridSchema = ""
+	ClearPrimaryKeyCache()
+	ClearForeignKeyCache()
+	ClearNavHistory()
 	ActiveLoginDB = db
 	ActiveScreen = "browser"
 
@@ -250,37 +275,92 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		}
 	}
 
+	allSchemas = nil
+	activeSchemaFilter = ""
+	schemaList = nil
+	if activeEngine() == dbs.EnginePostgres {
+		schemas, schemaErr := listSchemas(context.Background(), db)
+		if schemaErr == nil && len(schemas) > 0 {
+			allSchemas = schemas
+			activeSchemaFilter = schemas[0] // listSchemas orders 'public' first
+			activeGridSchema = activeSchemaFilter
+		}
+		schemaList = tview.NewList()
+		schemaList.ShowSecondaryText(false).SetHighlightFullLine(true)
+		StyleList(schemaList)
+		StyleBox(schemaList.Box, "Schemas", false)
+		schemaList.SetFocusFunc(func() {
+			StyleBox(schemaList.Box, "Schemas", true)
+		})
+		schemaList.SetBlurFunc(func() {
+			StyleBox(schemaList.Box, "Schemas", false)
+		})
+		if schemaErr != nil {
+			schemaList.AddItem("  Error: "+schemaErr.Error(), "", 0, nil)
+		}
+	}
+
 	// LEFT: Table list (using tview.List)
 	tableList = tview.NewList()
 	tableList.ShowSecondaryText(false).SetHighlightFullLine(true)
 	StyleList(tableList)
-	StyleBox(tableList.Box, "Schema Objects", false)
+	StyleBox(tableList.Box, schemaObjectsPanelTitle(), false)
 
 	tableList.SetFocusFunc(func() {
-		StyleBox(tableList.Box, "Schema Objects", true)
+		StyleBox(tableList.Box, schemaObjectsPanelTitle(), true)
 	})
 	tableList.SetBlurFunc(func() {
-		StyleBox(tableList.Box, "Schema Objects", false)
+		StyleBox(tableList.Box, schemaObjectsPanelTitle(), false)
 	})
 
 	objs, objErr := listSchemaObjects(context.Background(), db, dbName)
 	{
-		// Define queryBox outside the callback functions so it is in the scope
-		var queryBox *tview.TextArea
+		// Define queryBox outside the callback functions so callbacks always capture a non-nil pointer
+		queryBox := tview.NewTextArea()
+		queryBox.SetPlaceholder("Enter SQL query here...")
+		StyleBox(queryBox.Box, "SQL Query Editor", false)
 
 		if objErr != nil {
 			tableList.AddItem("Error: "+objErr.Error(), "", 0, nil)
 			allTables = nil
 		} else {
 			allTables = objs
-			for _, obj := range objs {
-				curObj := obj
-				tableLabel := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(curObj.Type), curObj.DisplayName())
-				tableList.AddItem(tableLabel, "Press Enter to use", 0, func() {
-					activateSchemaObject(app, db, queryBox, dataTable, dbName, curObj)
+			filterTableList(searchFiltertext, allTables, tableList, queryBox, dataTable, app, db, dbName)
+		}
+
+		var renderSchemaList func()
+		renderSchemaList = func() {
+			if schemaList == nil {
+				return
+			}
+			schemaList.Clear()
+			allLabel := "  * All Schemas"
+			if activeSchemaFilter == "" {
+				allLabel = " [aqua::b]▶ * All Schemas[-::-]"
+			}
+			schemaList.AddItem(allLabel, "Show objects from all schemas", 0, func() {
+				activeSchemaFilter = ""
+				activeGridSchema = ""
+				renderSchemaList()
+				StyleBox(tableList.Box, schemaObjectsPanelTitle(), tableList.HasFocus())
+				filterTableList(searchFiltertext, allTables, tableList, queryBox, dataTable, app, db, dbName)
+			})
+			for _, s := range allSchemas {
+				schemaName := s
+				lbl := "  " + schemaName
+				if activeSchemaFilter == schemaName {
+					lbl = " [aqua::b]▶ " + schemaName + "[-::-]"
+				}
+				schemaList.AddItem(lbl, "Press Enter to browse schema", 0, func() {
+					activeSchemaFilter = schemaName
+					activeGridSchema = schemaName
+					renderSchemaList()
+					StyleBox(tableList.Box, schemaObjectsPanelTitle(), tableList.HasFocus())
+					filterTableList(searchFiltertext, allTables, tableList, queryBox, dataTable, app, db, dbName)
 				})
 			}
 		}
+		renderSchemaList()
 
 		// Initialize queryBox and dataText outside of the callback scope
 		runButton := tview.NewButton(runIcon).
@@ -307,10 +387,6 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 					app.SetFocus(dataTable)
 				})
 			})
-
-		queryBox = tview.NewTextArea()
-		queryBox.SetPlaceholder("Enter SQL query here...")
-		StyleBox(queryBox.Box, "SQL Query Editor", false)
 
 		var exitButton *tview.Button
 		activeSQLEditor = NewSQLEditor(app)
@@ -718,7 +794,9 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		}
 		searchInput.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if event.Key() == tcell.KeyTab || event.Key() == tcell.KeyDown {
-				if tableList != nil {
+				if schemaList != nil {
+					app.SetFocus(schemaList)
+				} else if tableList != nil {
 					app.SetFocus(tableList)
 				}
 				return nil
@@ -754,14 +832,36 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		})
 
 		StyleList(tableList)
-		StyleBox(tableList.Box, "Schema Objects", false)
+		StyleBox(tableList.Box, schemaObjectsPanelTitle(), false)
 
 		tableList.SetFocusFunc(func() {
-			StyleBox(tableList.Box, "Schema Objects", true)
+			StyleBox(tableList.Box, schemaObjectsPanelTitle(), true)
 		})
 		tableList.SetBlurFunc(func() {
-			StyleBox(tableList.Box, "Schema Objects", false)
+			StyleBox(tableList.Box, schemaObjectsPanelTitle(), false)
 		})
+
+		if schemaList != nil {
+			schemaList.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+				if event.Key() == tcell.KeyRune && (event.Rune() == 'e' || event.Rune() == 'E') {
+					if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
+						app.SetFocus(activeSQLEditor.Editor)
+						return nil
+					}
+				}
+				if event.Key() == tcell.KeyTab || event.Key() == tcell.KeyRight {
+					if tableList != nil {
+						app.SetFocus(tableList)
+					}
+					return nil
+				}
+				if event.Key() == tcell.KeyBacktab || event.Key() == tcell.KeyEscape {
+					app.SetFocus(searchInput)
+					return nil
+				}
+				return event
+			})
+		}
 
 		tableList.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if event.Key() == tcell.KeyRune && (event.Rune() == 'e' || event.Rune() == 'E') {
@@ -777,7 +877,9 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				return nil
 			}
 			if event.Key() == tcell.KeyBacktab {
-				if dataTable != nil {
+				if schemaList != nil {
+					app.SetFocus(schemaList)
+				} else if dataTable != nil {
 					app.SetFocus(dataTable)
 				}
 				return nil
@@ -789,7 +891,11 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				return nil
 			}
 			if event.Key() == tcell.KeyEscape {
-				app.SetFocus(searchInput)
+				if schemaList != nil {
+					app.SetFocus(schemaList)
+				} else {
+					app.SetFocus(searchInput)
+				}
 				return nil
 			}
 			return event
@@ -873,9 +979,17 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 			AddItem(dataTable, 0, 1, false)
 
 		mainLeftPanel = tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(searchInput, 1, 0, false).
-			AddItem(tableList, 0, 1, true).
-			AddItem(dataBaseList, 0, 1, true)
+			AddItem(searchInput, 1, 0, false)
+		if schemaList != nil {
+			mainLeftPanel.
+				AddItem(schemaList, 0, 1, false).
+				AddItem(tableList, 0, 2, true).
+				AddItem(dataBaseList, 0, 1, true)
+		} else {
+			mainLeftPanel.
+				AddItem(tableList, 0, 1, true).
+				AddItem(dataBaseList, 0, 1, true)
+		}
 
 		// Center panel: Query + Tabbed Data Results
 		mainCenterPanel = tview.NewFlex().SetDirection(tview.FlexRow).

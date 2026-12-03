@@ -109,3 +109,24 @@ func TestBuildCreateProcedureSQL(t *testing.T) {
 		t.Errorf("unexpected output without params or definer host:\n%s", noParams)
 	}
 }
+
+func TestMapPostgresType(t *testing.T) {
+	tests := map[string]string{
+		"varchar":          "TEXT",
+		"int4":             "INTEGER",
+		"int8":             "BIGINT",
+		"numeric":          "NUMERIC(10,2)",
+		"double precision": "DOUBLE PRECISION",
+		"bool":             "BOOLEAN",
+		"timestamptz":      "TIMESTAMP",
+		"bytea":            "BYTEA",
+		"uuid":             "UUID",
+		"jsonb":            "JSONB",
+	}
+	for in, want := range tests {
+		if got := MapPostgresType(in); got != want {
+			t.Errorf("MapPostgresType(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+

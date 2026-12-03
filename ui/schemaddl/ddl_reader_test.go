@@ -224,3 +224,28 @@ func TestExeQueryToData_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestGetPostgresViewDDL_ViewVsMatView(t *testing.T) {
+	db, _ := newFakeDB(t, fakeResult{
+		match: "pg_get_viewdef",
+		cols:  []string{"pg_get_viewdef"},
+		rows:  [][]driver.Value{{"SELECT id FROM public.orders"}},
+	})
+
+	viewDDL, err := GetPostgresViewDDL(db, "analytics", "active_orders", false)
+	if err != nil {
+		t.Fatalf("GetPostgresViewDDL view failed: %v", err)
+	}
+	if !strings.HasPrefix(viewDDL, `CREATE OR REPLACE VIEW "analytics"."active_orders" AS`) {
+		t.Errorf("unexpected view DDL:\n%s", viewDDL)
+	}
+
+	matDDL, err := GetPostgresViewDDL(db, "analytics", "mv_orders", true)
+	if err != nil {
+		t.Fatalf("GetPostgresViewDDL matview failed: %v", err)
+	}
+	if !strings.HasPrefix(matDDL, `CREATE MATERIALIZED VIEW "analytics"."mv_orders" AS`) {
+		t.Errorf("materialized view must use CREATE MATERIALIZED VIEW without OR REPLACE:\n%s", matDDL)
+	}
+}
+

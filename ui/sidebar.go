@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"github.com/rivo/tview"
+	"mysql-tui/dbs"
 	"strings"
 )
 
@@ -48,11 +49,29 @@ func filterTableList(
 		}
 
 	} else {
+		isPG := activeEngine() == dbs.EnginePostgres
 		for _, obj := range allTable {
-			// Match type filter if present (supports proc, func, trig, view, matview, table)
+			if isPG && activeSchemaFilter != "" && typeFilter != "schema" {
+				if obj.Schema != activeSchemaFilter {
+					continue
+				}
+			}
+
+			// Match type filter if present (supports schema, proc, func, trig, view, matview, table)
 			if typeFilter != "" {
 				tf := strings.ToLower(typeFilter)
 				ot := strings.ToLower(obj.Type)
+				if tf == "schema" {
+					if !strings.Contains(strings.ToLower(obj.Schema), search) {
+						continue
+					}
+					curObj := obj
+					cleanName := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(curObj.Type), obj.DisplayName())
+					list.AddItem(cleanName, "Press Enter to use", 0, func() {
+						activateSchemaObject(app, db, queryBox, dataTable, dbName, curObj)
+					})
+					continue
+				}
 				match := (ot == tf) ||
 					(tf == "proc" && ot == "procedure") ||
 					(tf == "func" && ot == "function") ||
@@ -65,9 +84,11 @@ func filterTableList(
 				}
 			}
 
-			// Match name (including schema prefix when present)
 			displayName := obj.DisplayName()
-			if strings.Contains(strings.ToLower(displayName), search) {
+			if isPG && activeSchemaFilter != "" {
+				displayName = obj.Name
+			}
+			if search == "" || strings.Contains(strings.ToLower(displayName), search) || strings.Contains(strings.ToLower(obj.DisplayName()), search) {
 				curObj := obj
 				cleanName := fmt.Sprintf(" %s %s", FormatSchemaObjectBadge(curObj.Type), displayName)
 				list.AddItem(cleanName, "Press Enter to use", 0, func() {

@@ -32,8 +32,9 @@ func showErrorModal(app *tview.Application, layout tview.Primitive, message stri
 }
 
 func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableName string) {
+	displayTarget := quoteActiveTable(dbName, activeGridSchema, tableName)
 	colTable := tview.NewTable().SetBorders(true)
-	StyleModalBox(colTable.Box, fmt.Sprintf("Columns of %s", quoteIdent(tableName)))
+	StyleModalBox(colTable.Box, fmt.Sprintf("Columns of %s", displayTarget))
 	StyleTable(colTable)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -76,7 +77,7 @@ func showSchemaInspectorModal(app *tview.Application, db *sql.DB, dbName, tableN
 	}
 
 	idxTable := tview.NewTable().SetBorders(true)
-	StyleModalBox(idxTable.Box, fmt.Sprintf("Indexes of %s", quoteIdent(tableName)))
+	StyleModalBox(idxTable.Box, fmt.Sprintf("Indexes of %s", displayTarget))
 	StyleTable(idxTable)
 
 	if idxRows, err := fetchTableIndexes(ctx, db, dbName, activeGridSchema, tableName); err == nil {

@@ -68,10 +68,10 @@ func TestBuildSchemaDiffReport_Postgres(t *testing.T) {
 		fakeQueryResult{match: "pg_catalog.pg_proc", cols: []string{"nsp", "name", "kind"}, rows: nil},
 		fakeQueryResult{match: "pg_catalog.pg_trigger", cols: []string{"nsp", "name"}, rows: nil},
 		fakeQueryResult{
-			match: "pg_catalog.pg_indexes",
-			cols:  []string{"indexname", "indexdef"},
+			match: "pg_catalog.pg_index",
+			cols:  []string{"indexname", "columns", "non_unique", "index_type"},
 			rows: [][]driver.Value{
-				{"orders_pkey", "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)"},
+				{"orders_pkey", "id", "0", "btree"},
 			},
 		},
 		fakeQueryResult{

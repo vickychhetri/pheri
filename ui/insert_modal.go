@@ -66,9 +66,11 @@ func ValidateInsertValue(col TableColumnMeta, val InsertFieldValue) error {
 		return nil
 	}
 
-	dt := strings.ToLower(col.DataType)
-	isIntType := dt == "tinyint" || dt == "smallint" || dt == "mediumint" || dt == "int" || dt == "integer" || dt == "bigint" || dt == "year"
-	isFloatType := dt == "decimal" || dt == "numeric" || dt == "float" || dt == "double" || dt == "real"
+	dt := strings.ToLower(strings.TrimSpace(col.DataType))
+	isIntType := dt == "tinyint" || dt == "smallint" || dt == "mediumint" || dt == "int" || dt == "integer" || dt == "bigint" || dt == "year" ||
+		dt == "int2" || dt == "int4" || dt == "int8" || dt == "smallserial" || dt == "serial" || dt == "bigserial"
+	isFloatType := dt == "decimal" || dt == "numeric" || dt == "float" || dt == "double" || dt == "real" ||
+		dt == "float4" || dt == "float8" || dt == "double precision"
 
 	if val.ExplicitEmpty {
 		if isIntType || isFloatType {

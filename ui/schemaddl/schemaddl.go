@@ -249,6 +249,35 @@ func GetDDL(db *sql.DB, query string) (string, error) {
 // typically because the account lacks the privilege to see it.
 var ErrNoDDL = errors.New("no DDL returned (the account may lack privileges to view it)")
 
+func MapPostgresType(pgType string) string {
+	switch strings.ToUpper(pgType) {
+	case "VARCHAR", "TEXT", "CHAR", "BPCHAR", "NAME", "CITEXT":
+		return "TEXT"
+	case "INT", "INT4", "INTEGER", "SMALLINT", "INT2", "SERIAL", "SMALLSERIAL":
+		return "INTEGER"
+	case "BIGINT", "INT8", "BIGSERIAL":
+		return "BIGINT"
+	case "DECIMAL", "NUMERIC":
+		return "NUMERIC(10,2)"
+	case "FLOAT", "FLOAT4", "REAL", "FLOAT8", "DOUBLE", "DOUBLE PRECISION":
+		return "DOUBLE PRECISION"
+	case "BOOL", "BOOLEAN":
+		return "BOOLEAN"
+	case "DATE":
+		return "DATE"
+	case "DATETIME", "TIMESTAMP", "TIMESTAMPTZ":
+		return "TIMESTAMP"
+	case "BYTEA", "BLOB", "LONGBLOB", "MEDIUMBLOB":
+		return "BYTEA"
+	case "UUID":
+		return "UUID"
+	case "JSON", "JSONB":
+		return "JSONB"
+	default:
+		return "TEXT"
+	}
+}
+
 func MapSQLType(mysqlType string) string {
 	switch strings.ToUpper(mysqlType) {
 	case "VARCHAR", "TEXT", "CHAR":
@@ -380,12 +409,12 @@ func GetPostgresViewDDL(db *sql.DB, schemaName, viewName string, isMaterialized 
 	if !def.Valid {
 		return "", ErrNoDDL
 	}
-	kind := "VIEW"
 	if isMaterialized {
-		kind = "MATERIALIZED VIEW"
+		return fmt.Sprintf("CREATE MATERIALIZED VIEW %s.%s AS\n%s",
+			quotePGIdent(schemaName), quotePGIdent(viewName), strings.TrimSpace(def.String)), nil
 	}
-	return fmt.Sprintf("CREATE OR REPLACE %s %s.%s AS\n%s",
-		kind, quotePGIdent(schemaName), quotePGIdent(viewName), strings.TrimSpace(def.String)), nil
+	return fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s",
+		quotePGIdent(schemaName), quotePGIdent(viewName), strings.TrimSpace(def.String)), nil
 }
 
 // GetPostgresRoutineDDL returns the full CREATE FUNCTION / PROCEDURE definition from pg_get_functiondef.
