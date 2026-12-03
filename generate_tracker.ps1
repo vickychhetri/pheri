@@ -3,6 +3,24 @@
     [string]$CsvPath = "c:\Users\vicky\Desktop\pj\pheri\pheri_feature_roadmap_tracker.csv"
 )
 
+# Without this the script prints "successfully exported" and exits 0 even when the write
+# failed, which has silently left the tracker stale before.
+$ErrorActionPreference = "Stop"
+
+# Excel keeps the workbook locked while it is open, so fail early with a clear message
+# instead of part-way through.
+function Assert-Writable($path) {
+    if (-not (Test-Path $path)) { return }
+    try {
+        $stream = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+        $stream.Close()
+    } catch {
+        throw "'$path' is open in another program (usually Excel). Close it and run this script again."
+    }
+}
+Assert-Writable $CsvPath
+Assert-Writable $OutputPath
+
 # 1. Define complete dataset of improvement tasks
 $tasks = @(
     [PSCustomObject]@{
@@ -280,7 +298,7 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-22"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P3 - Low"
         Phase = "Phase 4: Security & Connectivity"
         Category = "Connectivity"

@@ -73,6 +73,12 @@ Pheri was designed to give developers, database administrators, and DevOps engin
 - Custom CA file for cloud providers (AWS RDS, Azure, Google Cloud SQL) and optional client certificate and key for mutual TLS.
 - Plain-English error messages for untrusted, expired, or mismatched certificates. Works together with SSH tunneling, export, and import. See the [SSL / TLS guide](docs/02_INSTALLATION_AND_CONFIG.md#4c-encrypting-the-connection-ssl--tls).
 
+### 12. Unix Domain Socket Connections
+- Tick `Use Unix Socket (Local)` and enter a socket path (for example `/var/run/mysqld/mysqld.sock`) to connect to a local MySQL server without going through the network stack.
+- Works for servers started with `skip-networking`, and for containers that share their socket through a mounted volume.
+- Clear errors for a missing path, a wrong file type, or permission problems, with the usual socket locations listed. Combined with SSH tunneling, the path is resolved on the gateway. See the [Unix socket guide](docs/02_INSTALLATION_AND_CONFIG.md#4d-connecting-through-a-unix-socket-local).
+- Linux and macOS only: MySQL for Windows uses named pipes, which Pheri does not support.
+
 ---
 
 ## Quick Start
@@ -239,10 +245,9 @@ Full documentation chapters are available in the `docs/` directory:
 ## Roadmap
 
 Track upcoming improvements in [pheri_feature_roadmap_tracker.csv](pheri_feature_roadmap_tracker.csv) and [GitHub Issues](https://github.com/vickychhetri/pheri/issues):
-- Dynamic column sorting in the data grid (ASC / DESC)
-- Foreign key relationship traversal
-- Interactive row insertion and deletion modals
 - Terminal ASCII ER relationship diagrams
+- InnoDB deadlock and engine inspector
+- Database storage and disk usage visualizer
 - Support for PostgreSQL and SQLite drivers
 
 ---

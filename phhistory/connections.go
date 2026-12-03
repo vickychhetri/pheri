@@ -63,6 +63,10 @@ type ConnectionProfile struct {
 	TLSCAPath   string `json:"tls_ca_path,omitempty"`
 	TLSCertPath string `json:"tls_cert_path,omitempty"`
 	TLSKeyPath  string `json:"tls_key_path,omitempty"`
+
+	// Unix domain socket settings (PHERI-22). All omitempty so legacy files remain valid.
+	SocketEnabled bool   `json:"socket_enabled,omitempty"`
+	SocketPath    string `json:"socket_path,omitempty"`
 }
 
 // secretFields returns pointers to every credential field that must be encrypted at rest.
@@ -74,6 +78,10 @@ func (p *ConnectionProfile) secretFields() []*string {
 // bastion when SSH tunneling is enabled so the same DB via different bastions doesn't collide.
 func ProfileID(p ConnectionProfile) string {
 	id := fmt.Sprintf("%s@%s:%s", p.User, p.Host, p.Port)
+	if p.SocketEnabled && p.SocketPath != "" {
+		// A socket connection ignores Host/Port, so they must not form the identity.
+		id = fmt.Sprintf("%s@unix(%s)", p.User, p.SocketPath)
+	}
 	if p.SSHEnabled && p.SSHHost != "" {
 		id += fmt.Sprintf(" via %s@%s", p.SSHUser, p.SSHHost)
 	}
@@ -346,6 +354,9 @@ func SaveProfile(p ConnectionProfile) error {
 	}
 	if !p.SSHEnabled {
 		p.SSHHost, p.SSHPort, p.SSHUser, p.SSHPass, p.SSHKeyPath, p.SSHKeyPassphrase = "", "", "", "", "", ""
+	}
+	if !p.SocketEnabled {
+		p.SocketPath = ""
 	}
 
 	profiles, _ := LoadSavedConnections()

@@ -135,6 +135,9 @@ Is your database in a private network (AWS RDS, a company network) that you reac
 ### Encrypting the Connection (SSL / TLS)
 Cloud databases usually require encrypted connections. On the connection form, set **SSL / TLS Mode** to `Require` (encrypt only), `Verify-CA` (encrypt + check the certificate is signed by your CA file), or `Verify-Full` (also check the host name, which is recommended), then point **CA File** at your provider's CA bundle. Add **Client Cert** and **Client Key** only if your server requires client certificates. Press **F1** on the login screen for help, or see [Installation & Configuration → 4c](02_INSTALLATION_AND_CONFIG.md#4c-encrypting-the-connection-ssl--tls).
 
+### Connecting Through a Unix Socket (Local)
+When MySQL runs on the same Linux or macOS machine as Pheri, tick **Use Unix Socket (Local)** and enter the server's socket path (for example `/var/run/mysqld/mysqld.sock`); **Host / IP** and **Port** are then ignored. This also works for servers started with `skip-networking`. With the SSH tunnel enabled as well, the path is resolved on the gateway machine. Not available on Windows, where MySQL uses named pipes. See [Installation & Configuration → 4d](02_INSTALLATION_AND_CONFIG.md#4d-connecting-through-a-unix-socket-local).
+
 ### Environment Badges & Read-Only Safeguard
 - **`DEV`**: Default mode with cyan/green borders.
 - **`STAGING`**: Amber/yellow borders indicating testing infrastructure.

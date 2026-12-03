@@ -44,6 +44,9 @@ type ConnectConfig struct {
 	Collation       string
 	// Network overrides the driver network ("tcp" by default), e.g. an SSH tunnel network name.
 	Network string
+	// SocketPath, when set, connects over a Unix domain socket instead of Host:Port.
+	// With SSH enabled the path is resolved on the bastion, not locally.
+	SocketPath string
 	// SSH, when non-nil and Enabled, routes the connection through a bastion host.
 	SSH *SSHConfig
 	// TLS, when non-nil and not Disable, encrypts the connection.
@@ -76,19 +79,27 @@ func BuildDSN(cfg ConnectConfig) string {
 	mysqlCfg.User = cfg.User
 	mysqlCfg.Passwd = cfg.Pass
 	mysqlCfg.Net = "tcp"
+
+	if socket := NormalizeSocketPath(cfg.SocketPath); socket != "" {
+		mysqlCfg.Net = "unix"
+		mysqlCfg.Addr = socket
+	} else {
+		host := cfg.Host
+		if host == "" {
+			host = DefaultHost
+		}
+		port := cfg.Port
+		if port == "" {
+			port = DefaultPort
+		}
+		mysqlCfg.Addr = net.JoinHostPort(host, port)
+	}
+
+	// An SSH tunnel replaces the network but keeps the address, so a socket path is
+	// handed to the tunnel dialer and resolved on the bastion.
 	if cfg.Network != "" {
 		mysqlCfg.Net = cfg.Network
 	}
-
-	host := cfg.Host
-	if host == "" {
-		host = DefaultHost
-	}
-	port := cfg.Port
-	if port == "" {
-		port = DefaultPort
-	}
-	mysqlCfg.Addr = net.JoinHostPort(host, port)
 	mysqlCfg.DBName = cfg.Database
 
 	// Timeouts
@@ -248,6 +259,13 @@ func ConnectWithTunnel(cfg ConnectConfig) (*sql.DB, *ConnResources, error) {
 
 // openTransport opens the SSH tunnel and TLS registration (if configured) for cfg.
 func openTransport(cfg *ConnectConfig) (*ConnResources, error) {
+	// Only a local socket can be checked here; with SSH the path lives on the bastion.
+	if cfg.SocketPath != "" && (cfg.SSH == nil || !cfg.SSH.Enabled) {
+		if err := ValidateSocketPath(cfg.SocketPath); err != nil {
+			return nil, err
+		}
+	}
+
 	tunnel, err := openTunnelFor(cfg)
 	if err != nil {
 		return nil, err
@@ -341,6 +359,7 @@ const (
 	ErrCategoryNetworkOther ErrorCategory = "NETWORK"
 	ErrCategorySSH          ErrorCategory = "SSH"
 	ErrCategoryTLS          ErrorCategory = "TLS"
+	ErrCategorySocket       ErrorCategory = "SOCKET"
 	ErrCategoryUnknown      ErrorCategory = "UNKNOWN"
 )
 
@@ -375,6 +394,11 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 		info.Message = "The SSH gateway is working, but it could not reach the database at the Host / IP and Port you entered."
 		info.Hint = "Check the database Host / IP and Port, and that the gateway server is allowed to reach the database (e.g. AWS security group)."
 		return info
+	}
+
+	var socketErr *SocketError
+	if errors.As(err, &socketErr) {
+		return categorizeSocketError(socketErr, info)
 	}
 
 	if tlsInfo, ok := categorizeTLSError(err, info); ok {
