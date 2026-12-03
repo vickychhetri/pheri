@@ -133,22 +133,47 @@ func (g *lineNumberGutter) Draw(screen tcell.Screen) {
 	}
 }
 
+// EditorViewMode represents the layout size state of SQLEditor.
+type EditorViewMode int
+
+const (
+	EditorModeDefault EditorViewMode = iota
+	EditorModeExpanded
+	EditorModeFullscreen
+)
+
+// String returns the human-readable name of the editor view mode.
+func (m EditorViewMode) String() string {
+	switch m {
+	case EditorModeExpanded:
+		return "expanded"
+	case EditorModeFullscreen:
+		return "fullscreen"
+	default:
+		return "default"
+	}
+}
+
 // SQLEditor is a professional, high-performance interactive SQL query editor
 // built on top of tview.TextArea with native multiline editing, synchronized line numbers,
 // cursor navigation, undo/redo, system clipboard integration, autocomplete, and snippet templating.
 type SQLEditor struct {
-	App             *tview.Application
-	TextArea        *tview.TextArea
-	Editor          *tview.TextArea // Aliased to TextArea for backward compatibility
-	Gutter          *lineNumberGutter
-	Container       *tview.Flex
-	IsFullscreen    bool
-	OnExecute       func(query string)
-	OnNextFocus     func()
-	OnPrevFocus     func()
-	OnExit          func()
-	OnFullscreen    func()
-	lastGutterWidth int
+	App                   *tview.Application
+	TextArea              *tview.TextArea
+	Editor                *tview.TextArea // Aliased to TextArea for backward compatibility
+	Gutter                *lineNumberGutter
+	Container             *tview.Flex
+	ViewMode              EditorViewMode
+	PrevNonFullscreenMode EditorViewMode
+	IsFullscreen          bool
+	OnExecute             func(query string)
+	OnNextFocus           func()
+	OnPrevFocus           func()
+	OnExit                func()
+	OnFullscreen          func()
+	OnToggleExpand        func()
+	lastGutterWidth       int
+	syncState             func(focused bool)
 }
 
 // NewSQLEditor creates and initializes a professional SQL query editor with a synchronized line numbers gutter.
@@ -217,8 +242,19 @@ func NewSQLEditor(app *tview.Application) *SQLEditor {
 			stmtBadge = fmt.Sprintf(" | %d stmts", stmtCount)
 		}
 
-		title := fmt.Sprintf(" [ SQL Query Editor ]  Ln %d, Col %d | %d lines | %d chars%s ",
-			fromRow+1, fromCol+1, totalLines, textLen, stmtBadge)
+		modeBadge := ""
+		hint := "  (Ctrl+G Expand | F11 Full)"
+		switch sqlEditor.ViewMode {
+		case EditorModeExpanded:
+			modeBadge = " • EXPANDED"
+			hint = "  (Ctrl+G Default | F11 Full)"
+		case EditorModeFullscreen:
+			modeBadge = " • FULLSCREEN"
+			hint = "  (F11 / Esc Restore | Ctrl+G Expand)"
+		}
+
+		title := fmt.Sprintf(" [ SQL Query Editor%s ]  Ln %d, Col %d | %d lines | %d chars%s%s ",
+			modeBadge, fromRow+1, fromCol+1, totalLines, textLen, stmtBadge, hint)
 		container.SetTitle(title)
 		if focused {
 			container.SetBorderColor(CurrentTheme.BorderFocused)
@@ -228,6 +264,7 @@ func NewSQLEditor(app *tview.Application) *SQLEditor {
 			container.SetTitleColor(CurrentTheme.TitleInactive)
 		}
 	}
+	sqlEditor.syncState = syncEditorState
 
 	textArea.SetMovedFunc(func() {
 		syncEditorState(textArea.HasFocus())
@@ -368,6 +405,10 @@ func (s *SQLEditor) handleInput(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 
+	case tcell.KeyCtrlG:
+		s.ToggleExpand()
+		return nil
+
 	case tcell.KeyCtrlT:
 		s.ShowTableSuggestionsModal()
 		return nil
@@ -487,6 +528,58 @@ func (s *SQLEditor) Format() bool {
 	return true
 }
 
+// SetViewMode updates the editor's layout mode, keeps IsFullscreen and PrevNonFullscreenMode
+// synchronized, and refreshes the editor border title immediately.
+func (s *SQLEditor) SetViewMode(mode EditorViewMode) {
+	if s == nil {
+		return
+	}
+	if mode == EditorModeFullscreen {
+		if s.ViewMode != EditorModeFullscreen {
+			s.PrevNonFullscreenMode = s.ViewMode
+		}
+	} else {
+		s.PrevNonFullscreenMode = mode
+	}
+	s.ViewMode = mode
+	s.IsFullscreen = (mode == EditorModeFullscreen)
+	if s.syncState != nil {
+		focused := s.TextArea != nil && s.TextArea.HasFocus()
+		s.syncState(focused)
+	}
+}
+
+// ToggleExpand switches between default and expanded modes (or invokes OnToggleExpand if wired).
+func (s *SQLEditor) ToggleExpand() {
+	if s == nil {
+		return
+	}
+	if s.OnToggleExpand != nil {
+		s.OnToggleExpand()
+		return
+	}
+	if s.ViewMode == EditorModeExpanded {
+		s.SetViewMode(EditorModeDefault)
+	} else {
+		s.SetViewMode(EditorModeExpanded)
+	}
+}
+
+// restoreActiveView restores the workspace (preserving fullscreen mode if active) and focuses the editor.
+func (s *SQLEditor) restoreActiveView() {
+	if s == nil || s.App == nil {
+		return
+	}
+	if mainFlex != nil {
+		s.App.SetRoot(currentWorkspaceLayout(s.App), true)
+	} else if s.Container != nil {
+		s.App.SetRoot(s.Container, true)
+	}
+	if s.TextArea != nil {
+		s.App.SetFocus(s.TextArea)
+	}
+}
+
 // Clear empties the editor.
 func (s *SQLEditor) Clear() {
 	if s.TextArea != nil {
@@ -542,13 +635,7 @@ func (s *SQLEditor) ShowTableSuggestionsModal() {
 	StyleList(list)
 
 	restoreView := func() {
-		if mainFlex != nil {
-			layout := CreateLayoutWithFooter(s.App, mainFlex)
-			s.App.SetRoot(layout, true)
-		} else {
-			s.App.SetRoot(s.Container, true)
-		}
-		s.App.SetFocus(s.TextArea)
+		s.restoreActiveView()
 	}
 
 	for _, tableName := range matches {
@@ -599,13 +686,7 @@ func (s *SQLEditor) ShowSnippetsModal() {
 	StyleList(list)
 
 	restoreView := func() {
-		if mainFlex != nil {
-			layout := CreateLayoutWithFooter(s.App, mainFlex)
-			s.App.SetRoot(layout, true)
-		} else {
-			s.App.SetRoot(s.Container, true)
-		}
-		s.App.SetFocus(s.TextArea)
+		s.restoreActiveView()
 	}
 
 	for _, snip := range snippets {

@@ -185,4 +185,70 @@ func TestCopyRowModal_AndShortcuts(t *testing.T) {
 	if ret := handler(tcell.NewEventKey(tcell.KeyRune, 'y', 0)); ret != nil {
 		t.Errorf("expected 'y' to be handled on data row")
 	}
+
+	// Ctrl+A works even when row 0 is selected as long as data rows exist
+	table.Select(0, 0)
+	if ret := handler(tcell.NewEventKey(tcell.KeyCtrlA, 0, tcell.ModCtrl)); ret != nil {
+		t.Errorf("expected Ctrl+A to open Copy All Rows menu")
+	}
+}
+
+func TestExtractAndFormatAllRows(t *testing.T) {
+	app := tview.NewApplication()
+	table := buildTestCopyTable(app)
+
+	rows, err := ExtractAllRowsCopyData(table, "appdb", "users")
+	if err != nil {
+		t.Fatalf("ExtractAllRowsCopyData failed: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(rows))
+	}
+
+	// JSON array
+	jsonArr, err := FormatRowsAsJSON(rows)
+	if err != nil {
+		t.Fatalf("FormatRowsAsJSON failed: %v", err)
+	}
+	var parsed []map[string]interface{}
+	if err := json.Unmarshal([]byte(jsonArr), &parsed); err != nil || len(parsed) != 2 {
+		t.Fatalf("expected valid 2-element JSON array, got err=%v\n%s", err, jsonArr)
+	}
+	if parsed[0]["id"] != float64(42) || parsed[1]["id"] != float64(43) {
+		t.Errorf("unexpected parsed IDs: %+v", parsed)
+	}
+
+	// TSV with headers
+	tsvAll := FormatRowsAsTSV(rows, true)
+	lines := strings.Split(tsvAll, "\n")
+	if len(lines) != 3 || lines[0] != "id\tzip\tname\tbio\tscore" {
+		t.Errorf("unexpected TSV lines: %q", tsvAll)
+	}
+
+	// CSV with headers
+	csvAll, err := FormatRowsAsCSV(rows, true)
+	if err != nil {
+		t.Fatalf("FormatRowsAsCSV failed: %v", err)
+	}
+	if !strings.HasPrefix(csvAll, "id,zip,name,bio,score\n42,00123,O'Reilly,NULL,98.5") {
+		t.Errorf("unexpected CSV output:\n%s", csvAll)
+	}
+
+	// SQL INSERTs
+	sqlAll := FormatRowsAsSQLInserts(rows)
+	if strings.Count(sqlAll, "INSERT INTO `appdb`.`users`") != 2 || !strings.Contains(sqlAll, "VALUES (42,") || !strings.Contains(sqlAll, "VALUES (43,") {
+		t.Errorf("unexpected SQL INSERTs:\n%s", sqlAll)
+	}
+
+	// Build Copy All modal directly
+	modal := buildCopyModalUI(app, table, rows[0], rows, 1, true)
+	if modal == nil {
+		t.Fatalf("expected non-nil Copy All modal")
+	}
+
+	// Empty table guard
+	emptyTbl := tview.NewTable()
+	if _, err := ExtractAllRowsCopyData(emptyTbl, "appdb", "users"); err == nil {
+		t.Errorf("expected error on empty table")
+	}
 }

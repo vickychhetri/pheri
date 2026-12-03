@@ -31,6 +31,99 @@ type DBObject struct {
 var allTables []DBObject
 
 var mainFlex *tview.Flex
+var activeQueryPanel *tview.Flex
+var editorExpandButton *tview.Button
+var editorFullButton *tview.Button
+
+// setEditorViewMode applies Default, Expanded (~60% height), or Fullscreen layout to the SQL editor.
+func setEditorViewMode(app *tview.Application, mode EditorViewMode) {
+	if activeSQLEditor == nil {
+		return
+	}
+	wasFullscreen := activeSQLEditor.ViewMode == EditorModeFullscreen
+	activeSQLEditor.SetViewMode(mode)
+
+	if editorExpandButton != nil {
+		if mode == EditorModeExpanded {
+			editorExpandButton.SetLabel(" Default ")
+		} else {
+			editorExpandButton.SetLabel(" Expand ")
+		}
+	}
+	if editorFullButton != nil {
+		if mode == EditorModeFullscreen {
+			editorFullButton.SetLabel(" Restore ")
+		} else {
+			editorFullButton.SetLabel(" Full ")
+		}
+	}
+
+	if mainCenterPanel != nil && activeQueryPanel != nil {
+		switch mode {
+		case EditorModeDefault:
+			mainCenterPanel.ResizeItem(activeQueryPanel, 9, 0)
+			if resultsContainer != nil {
+				mainCenterPanel.ResizeItem(resultsContainer, 0, 1)
+			}
+		case EditorModeExpanded:
+			mainCenterPanel.ResizeItem(activeQueryPanel, 0, 3)
+			if resultsContainer != nil {
+				mainCenterPanel.ResizeItem(resultsContainer, 0, 2)
+			}
+		}
+	}
+
+	if mode == EditorModeFullscreen {
+		if app != nil && activeQueryPanel != nil {
+			app.SetRoot(CreateLayoutWithFooter(app, activeQueryPanel), true)
+			if activeSQLEditor.Editor != nil {
+				app.SetFocus(activeSQLEditor.Editor)
+			}
+		}
+		updateFooterText("SQL Editor Full-Screen mode. Press F11 or Esc to restore.")
+		return
+	}
+
+	if wasFullscreen && app != nil && mainFlex != nil {
+		app.SetRoot(CreateLayoutWithFooter(app, mainFlex), true)
+		if activeSQLEditor.Editor != nil {
+			app.SetFocus(activeSQLEditor.Editor)
+		}
+	}
+	if mode == EditorModeExpanded {
+		updateFooterText("SQL Editor expanded (60% height). Press Ctrl+G for default or F11 for full-screen.")
+	} else {
+		updateFooterText("SQL Editor set to default size.")
+	}
+}
+
+// toggleEditorExpand toggles between Default and Expanded SQL editor sizes.
+func toggleEditorExpand(app *tview.Application) {
+	if activeSQLEditor == nil {
+		return
+	}
+	if activeSQLEditor.ViewMode == EditorModeExpanded {
+		setEditorViewMode(app, EditorModeDefault)
+	} else {
+		setEditorViewMode(app, EditorModeExpanded)
+	}
+}
+
+// toggleEditorFullscreen toggles Full-Screen SQL editor mode, restoring the prior split mode on exit.
+func toggleEditorFullscreen(app *tview.Application) {
+	if activeSQLEditor == nil {
+		return
+	}
+	if activeSQLEditor.ViewMode == EditorModeFullscreen {
+		target := activeSQLEditor.PrevNonFullscreenMode
+		if target == EditorModeFullscreen {
+			target = EditorModeDefault
+		}
+		setEditorViewMode(app, target)
+	} else {
+		setEditorViewMode(app, EditorModeFullscreen)
+	}
+}
 
 func setEditorText(queryBox *tview.TextArea, text string) {
 	if queryBox != nil {
@@ -270,6 +363,9 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 					updateFooterText("SQL query is empty. Press 'e' or click in editor to type a query.")
 					return
 				}
+				if activeSQLEditor != nil && activeSQLEditor.ViewMode == EditorModeFullscreen {
+					setEditorViewMode(app, activeSQLEditor.PrevNonFullscreenMode)
+				}
 				isEditingEnabled = false
 				activeGridObjectType = ""
 				activeGridSort.Reset(query, false)
@@ -284,12 +380,16 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 		queryBox.SetPlaceholder("Enter SQL query here...")
 		StyleBox(queryBox.Box, "SQL Query Editor", false)
 
+		var exitButton *tview.Button
 		activeSQLEditor = NewSQLEditor(app)
 		activeSQLEditor.OnExecute = func(query string) {
 			cleanQuery := strings.TrimSpace(query)
 			if cleanQuery == "" {
 				updateFooterText("SQL query is empty. Type a query to execute.")
 				return
+			}
+			if activeSQLEditor.ViewMode == EditorModeFullscreen {
+				setEditorViewMode(app, activeSQLEditor.PrevNonFullscreenMode)
 			}
 			isEditingEnabled = false
 			activeGridObjectType = ""
@@ -304,32 +404,26 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 			app.SetFocus(runButton)
 		}
 		activeSQLEditor.OnPrevFocus = func() {
+			if activeSQLEditor.ViewMode == EditorModeFullscreen {
+				app.SetFocus(exitButton)
+				return
+			}
 			if tableList != nil {
 				app.SetFocus(tableList)
 			}
 		}
-		var isEditorFullscreen bool = false
 		activeSQLEditor.OnExit = func() {
-			if isEditorFullscreen {
-				layout := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(layout, true)
-				app.SetFocus(activeSQLEditor.Editor)
-				isEditorFullscreen = false
+			if activeSQLEditor.ViewMode == EditorModeFullscreen {
+				toggleEditorFullscreen(app)
 				return
 			}
 			app.SetFocus(tableList)
 		}
 		activeSQLEditor.OnFullscreen = func() {
-			if isEditorFullscreen {
-				layout := CreateLayoutWithFooter(app, mainFlex)
-				app.SetRoot(layout, true)
-				app.SetFocus(activeSQLEditor.Editor)
-				isEditorFullscreen = false
-			} else {
-				app.SetRoot(activeSQLEditor.Container, true)
-				app.SetFocus(activeSQLEditor.Editor)
-				isEditorFullscreen = true
-			}
+			toggleEditorFullscreen(app)
+		}
+		activeSQLEditor.OnToggleExpand = func() {
+			toggleEditorExpand(app)
 		}
 
 		button1 := tview.NewButton(saveIcon)
@@ -355,8 +449,7 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 									SetText("Failed to save file: " + err.Error()).
 									AddButtons([]string{"OK"}).
 									SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-										layout := CreateLayoutWithFooter(app, mainFlex)
-										app.SetRoot(layout, true)
+										app.SetRoot(currentWorkspaceLayout(app), true)
 										app.SetFocus(activeSQLEditor.Editor)
 									})
 								app.SetRoot(modal, true)
@@ -366,8 +459,8 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 								SetText("Query saved to " + fileName).
 								AddButtons([]string{"OK"}).
 								SetDoneFunc(func(buttonIndex int, buttonLabel string) {
-									layout := CreateLayoutWithFooter(app, mainFlex)
-									app.SetRoot(layout, true)
+									app.SetRoot(currentWorkspaceLayout(app), true)
+									app.SetFocus(activeSQLEditor.Editor)
 								})
 							app.SetRoot(modal, true)
 						}
@@ -392,11 +485,17 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 
 		button1.SetBorderPadding(0, 0, 1, 1)
 
-		button2 := tview.NewButton(loadIcon).SetSelectedFunc(func() {
+		var button2 *tview.Button
+		button2 = tview.NewButton(loadIcon).SetSelectedFunc(func() {
+			startDir, err := os.Getwd()
+			if err != nil {
+				startDir = "."
+			}
+			fileBrowser(button2, startDir, app, queryBox, currentWorkspaceLayout(app))
 		})
 		button2.SetBorderPadding(0, 0, 1, 1)
 
-		exitButton := tview.NewButton(exitIcon).SetSelectedFunc(func() {
+		exitButton = tview.NewButton(exitIcon).SetSelectedFunc(func() {
 			if GetUncommittedTxCount() > 0 {
 				PromptUncommittedChangesModal(app, "exit Pheri",
 					func() {
@@ -503,143 +602,71 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 			}
 		})
 
-		runButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyBacktab {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
-				}
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(formatButton)
-				return nil
-			}
-			return event
+		editorExpandButton = tview.NewButton(" Expand ").SetSelectedFunc(func() {
+			toggleEditorExpand(app)
 		})
+		editorExpandButton.SetBorderPadding(0, 0, 1, 1)
 
-		formatButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
-				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(runButton)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(commitButton)
-				return nil
-			}
-			return event
+		editorFullButton = tview.NewButton(" Full ").SetSelectedFunc(func() {
+			toggleEditorFullscreen(app)
 		})
+		editorFullButton.SetBorderPadding(0, 0, 1, 1)
 
-		commitButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
+		toolbarButtons := []*tview.Button{
+			runButton, formatButton, commitButton, rollbackButton, button1, button2, editorExpandButton, editorFullButton, exitButton,
+		}
+		for i, btn := range toolbarButtons {
+			idx := i
+			btn.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+				if event.Key() == tcell.KeyRune && (event.Rune() == 'f' || event.Rune() == 'F') && (event.Modifiers()&tcell.ModAlt != 0) {
+					if activeSQLEditor != nil && activeSQLEditor.Format() {
+						updateFooterText("SQL formatted and keywords normalized!")
+					} else {
+						updateFooterText("SQL query is empty. Nothing to format.")
+					}
+					return nil
 				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(formatButton)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(rollbackButton)
-				return nil
-			}
-			return event
-		})
-
-		rollbackButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
+				switch event.Key() {
+				case tcell.KeyEscape:
+					if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
+						app.SetFocus(activeSQLEditor.Editor)
+					}
+					return nil
+				case tcell.KeyCtrlG:
+					toggleEditorExpand(app)
+					return nil
+				case tcell.KeyF11:
+					toggleEditorFullscreen(app)
+					return nil
+				case tcell.KeyBacktab:
+					if idx == 0 {
+						if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
+							app.SetFocus(activeSQLEditor.Editor)
+						}
+					} else {
+						app.SetFocus(toolbarButtons[idx-1])
+					}
+					return nil
+				case tcell.KeyTab:
+					if idx == len(toolbarButtons)-1 {
+						if activeSQLEditor != nil && activeSQLEditor.ViewMode == EditorModeFullscreen && activeSQLEditor.Editor != nil {
+							app.SetFocus(activeSQLEditor.Editor)
+						} else if dataTable != nil {
+							app.SetFocus(dataTable)
+						}
+					} else {
+						app.SetFocus(toolbarButtons[idx+1])
+					}
+					return nil
 				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(commitButton)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(button1)
-				return nil
-			}
-			return event
-		})
-
-		button1.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
-				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(rollbackButton)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(button2)
-				return nil
-			}
-			return event
-		})
-		button2.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
-				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(button1)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				app.SetFocus(exitButton)
-				return nil
-			}
-			if event.Key() == tcell.KeyEnter {
-				// Show a suggestion list of files
-				startDir, err := os.Getwd()
-				if err != nil {
-					startDir = "."
-				}
-				layout := CreateLayoutWithFooter(app, mainFlex)
-				fileBrowser(button2, startDir, app, queryBox, layout)
-			}
-
-			return event
-		})
-
-		exitButton.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-			if event.Key() == tcell.KeyEscape {
-				if activeSQLEditor != nil && activeSQLEditor.Editor != nil {
-					app.SetFocus(activeSQLEditor.Editor)
-				}
-				return nil
-			}
-			if event.Key() == tcell.KeyBacktab {
-				app.SetFocus(button2)
-				return nil
-			}
-			if event.Key() == tcell.KeyTab {
-				if dataTable != nil {
-					app.SetFocus(dataTable)
-				}
-				return nil
-			}
-			return event
-		})
+				return event
+			})
+		}
 
 		queryPanel := tview.NewFlex().SetDirection(tview.FlexRow).
 			AddItem(activeSQLEditor.Container, 0, 1, true).
 			AddItem(tview.NewFlex().SetDirection(tview.FlexColumn).
-				AddItem(runButton, 10, 0, false).
+				AddItem(runButton, 9, 0, false).
 				AddItem(nil, 1, 0, false).
 				AddItem(formatButton, 10, 0, false).
 				AddItem(nil, 1, 0, false).
@@ -647,12 +674,17 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				AddItem(nil, 1, 0, false).
 				AddItem(rollbackButton, 13, 0, false).
 				AddItem(nil, 1, 0, false).
-				AddItem(button1, 10, 0, false).
+				AddItem(button1, 9, 0, false).
 				AddItem(nil, 1, 0, false).
-				AddItem(button2, 10, 0, false).
+				AddItem(button2, 9, 0, false).
+				AddItem(nil, 1, 0, false).
+				AddItem(editorExpandButton, 11, 0, false).
+				AddItem(nil, 1, 0, false).
+				AddItem(editorFullButton, 11, 0, false).
 				AddItem(nil, 1, 0, false).
 				AddItem(exitButton, 9, 0, false).
 				AddItem(nil, 0, 1, false), 1, 0, false)
+		activeQueryPanel = queryPanel
 
 		dataTable = tview.NewTable()
 		dataTable.
