@@ -63,6 +63,16 @@ Pheri was designed to give developers, database administrators, and DevOps engin
 - Selective Export Wizard (`Ctrl+E`): Export specific tables and views to `.sql.gz`, plain `.sql`, CSV, or JSON.
 - Database Import Wizard (`F9` or `:import`): Step-by-step importer supporting `.sql` and `.sql.gz` archives with confirmation checks and Read-Only enforcement.
 
+### 10. Built-In SSH Bastion Tunneling
+- Reach databases in private networks (AWS RDS in a VPC, company networks) through a gateway server, with no separate `ssh -L` command.
+- Tick `Use SSH Tunnel (Bastion)` on the connection form and enter the gateway host, user, and password or key file.
+- Gateway identity is checked against `~/.ssh/known_hosts`; SSH passwords and key passphrases are saved encrypted. See the [SSH Tunnel guide](docs/02_INSTALLATION_AND_CONFIG.md#4b-connecting-through-a-gateway-server-ssh-tunnel).
+
+### 11. SSL / TLS Encrypted Connections
+- Encrypt all traffic to MySQL with the `SSL / TLS Mode` setting on the connection form: `Disable`, `Require`, `Verify-CA`, or `Verify-Full`.
+- Custom CA file for cloud providers (AWS RDS, Azure, Google Cloud SQL) and optional client certificate and key for mutual TLS.
+- Plain-English error messages for untrusted, expired, or mismatched certificates. Works together with SSH tunneling, export, and import. See the [SSL / TLS guide](docs/02_INSTALLATION_AND_CONFIG.md#4c-encrypting-the-connection-ssl--tls).
+
 ---
 
 ## Quick Start
@@ -232,8 +242,6 @@ Track upcoming improvements in [pheri_feature_roadmap_tracker.csv](pheri_feature
 - Dynamic column sorting in the data grid (ASC / DESC)
 - Foreign key relationship traversal
 - Interactive row insertion and deletion modals
-- Native pure-Go SSH bastion tunneling
-- SSL/TLS certificate management
 - Terminal ASCII ER relationship diagrams
 - Support for PostgreSQL and SQLite drivers
 

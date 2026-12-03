@@ -377,4 +377,31 @@ func TestLegacyProfileWithoutSSHFields(t *testing.T) {
 	if loaded[0].SSHEnabled || loaded[0].SSHHost != "" {
 		t.Errorf("legacy profile should load with SSH disabled, got %+v", loaded[0])
 	}
+	if loaded[0].TLSMode != "" || loaded[0].TLSCAPath != "" {
+		t.Errorf("legacy profile should load with TLS unset (Disable), got %+v", loaded[0])
+	}
+}
+
+func TestTLSProfile_Roundtrip(t *testing.T) {
+	setupTestEnv(t)
+
+	if err := SaveProfile(ConnectionProfile{
+		Name: "rds-tls", Host: "mydb.rds.amazonaws.com", Port: "3306", User: "app", Pass: "dbSecret!",
+		TLSMode: "Verify-Full", TLSCAPath: "~/certs/global-bundle.pem",
+		TLSCertPath: "~/certs/client.crt", TLSKeyPath: "~/certs/client.key",
+	}); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+	loaded, err := LoadSavedConnections()
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("expected 1 profile, got %d (err=%v)", len(loaded), err)
+	}
+	got := loaded[0]
+	if got.TLSMode != "Verify-Full" || got.TLSCAPath != "~/certs/global-bundle.pem" ||
+		got.TLSCertPath != "~/certs/client.crt" || got.TLSKeyPath != "~/certs/client.key" {
+		t.Errorf("TLS fields not round-tripped: %+v", got)
+	}
+	if got.ID != "app@mydb.rds.amazonaws.com:3306" {
+		t.Errorf("TLS must not change the profile ID, got %q", got.ID)
+	}
 }

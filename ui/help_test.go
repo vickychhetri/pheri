@@ -15,6 +15,9 @@ func TestGetLaymanHelpGuide(t *testing.T) {
 
 	expectedSections := []string{
 		"SSH TUNNEL",
+		"ENCRYPTING THE CONNECTION (SSL / TLS)",
+		"Verify-Full",
+		"Certificate Hostname Mismatch",
 		"UNDERSTANDING THE SCREEN",
 		"GETTING AROUND",
 		"BROWSING & SEARCHING DATABASE OBJECTS",

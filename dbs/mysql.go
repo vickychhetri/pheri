@@ -46,6 +46,10 @@ type ConnectConfig struct {
 	Network string
 	// SSH, when non-nil and Enabled, routes the connection through a bastion host.
 	SSH *SSHConfig
+	// TLS, when non-nil and not Disable, encrypts the connection.
+	TLS *TLSConfig
+	// tlsName is the registered driver TLS config name, set by openTLSFor.
+	tlsName string
 }
 
 // DefaultConnectConfig returns a ConnectConfig with safe default timeouts and pool settings.
@@ -117,6 +121,9 @@ func BuildDSN(cfg ConnectConfig) string {
 	mysqlCfg.Loc = time.Local
 	mysqlCfg.MultiStatements = true
 	mysqlCfg.AllowNativePasswords = true
+	if cfg.tlsName != "" {
+		mysqlCfg.TLSConfig = cfg.tlsName
+	}
 
 	return mysqlCfg.FormatDSN()
 }
@@ -208,20 +215,66 @@ func Connect(user, pass, host, port string) (*sql.DB, error) {
 	return ConnectWithConfig(cfg)
 }
 
-// ConnectWithTunnel opens an SSH tunnel when cfg.SSH is enabled, then connects and pings
-// through it. The returned tunnel (nil when SSH is disabled) must be closed by the caller
-// after the *sql.DB is closed. On failure any opened tunnel is closed before returning.
-func ConnectWithTunnel(cfg ConnectConfig) (*sql.DB, *SSHTunnel, error) {
-	tunnel, err := openTunnelFor(&cfg)
+// ConnResources holds the per-session transport resources. Either field may be nil.
+// Close it after the *sql.DB is closed.
+type ConnResources struct {
+	Tunnel *SSHTunnel
+	TLS    *TLSRegistration
+}
+
+// Close releases the TLS registration and the tunnel. Safe on nil.
+func (r *ConnResources) Close() error {
+	if r == nil {
+		return nil
+	}
+	_ = r.TLS.Close()
+	return r.Tunnel.Close()
+}
+
+// ConnectWithTunnel opens an SSH tunnel and registers TLS when configured, then connects
+// and pings. On failure everything opened is released before returning.
+func ConnectWithTunnel(cfg ConnectConfig) (*sql.DB, *ConnResources, error) {
+	res, err := openTransport(&cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	db, err := ConnectWithConfig(cfg)
 	if err != nil {
-		_ = tunnel.Close()
+		_ = res.Close()
 		return nil, nil, err
 	}
-	return db, tunnel, nil
+	return db, res, nil
+}
+
+// openTransport opens the SSH tunnel and TLS registration (if configured) for cfg.
+func openTransport(cfg *ConnectConfig) (*ConnResources, error) {
+	tunnel, err := openTunnelFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := openTLSFor(cfg)
+	if err != nil {
+		_ = tunnel.Close()
+		return nil, err
+	}
+	return &ConnResources{Tunnel: tunnel, TLS: reg}, nil
+}
+
+// openTLSFor registers the configured TLS settings (if any) and points cfg at them.
+func openTLSFor(cfg *ConnectConfig) (*TLSRegistration, error) {
+	if !cfg.TLS.Enabled() {
+		return nil, nil
+	}
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		host = DefaultHost
+	}
+	reg, err := RegisterTLS(*cfg.TLS, host)
+	if err != nil {
+		return nil, err
+	}
+	cfg.tlsName = reg.Name()
+	return reg, nil
 }
 
 // openTunnelFor opens the configured SSH tunnel (if any) and points cfg.Network at it.
@@ -250,11 +303,11 @@ func TestConnectionWithConfig(cfg ConnectConfig) (time.Duration, string, error) 
 	cfg.MaxOpenConns = 1
 	cfg.MaxIdleConns = 1
 
-	tunnel, err := openTunnelFor(&cfg)
+	res, err := openTransport(&cfg)
 	if err != nil {
 		return 0, "", err
 	}
-	defer tunnel.Close()
+	defer res.Close()
 
 	db, err := OpenWithConfig(cfg)
 	if err != nil {
@@ -287,6 +340,7 @@ const (
 	ErrCategoryDatabase     ErrorCategory = "DATABASE"
 	ErrCategoryNetworkOther ErrorCategory = "NETWORK"
 	ErrCategorySSH          ErrorCategory = "SSH"
+	ErrCategoryTLS          ErrorCategory = "TLS"
 	ErrCategoryUnknown      ErrorCategory = "UNKNOWN"
 )
 
@@ -323,6 +377,10 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 		return info
 	}
 
+	if tlsInfo, ok := categorizeTLSError(err, info); ok {
+		return tlsInfo
+	}
+
 	// 1. Check for typed MySQL driver errors
 	var mysqlErr *mysql.MySQLError
 	if errors.As(err, &mysqlErr) {
@@ -332,6 +390,12 @@ func CategorizeConnectionError(err error) ConnectionErrorInfo {
 			info.Title = "Authentication Failed"
 			info.Message = "Access denied for user. Please check your username and password."
 			info.Hint = "Verify that the database username exists and the password is correct for this host."
+			return info
+		case 3159:
+			info.Category = ErrCategoryTLS
+			info.Title = "Server Requires SSL / TLS"
+			info.Message = "This MySQL server only accepts encrypted connections."
+			info.Hint = "Set SSL / TLS Mode to Require (or Verify-CA / Verify-Full) and connect again."
 			return info
 		case 1049:
 			info.Category = ErrCategoryDatabase

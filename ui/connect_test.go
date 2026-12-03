@@ -124,24 +124,78 @@ func TestSSHToggle_AddsAndRemovesFields(t *testing.T) {
 	app := tview.NewApplication()
 	form := findConnectionForm(t, app)
 
-	if n := form.GetFormItemCount(); n != formIdxSSHToggle+1 {
-		t.Fatalf("expected %d items with SSH hidden, got %d", formIdxSSHToggle+1, n)
+	// Collapsed: fixed items 0-8 (TLS mode dropdown last) + the SSH toggle.
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+2 {
+		t.Fatalf("expected %d items with SSH hidden, got %d", formIdxTLSMode+2, n)
 	}
-	if lbl := form.GetFormItem(formIdxSSHToggle).GetLabel(); lbl != sshToggleLabel {
-		t.Fatalf("expected SSH toggle at index %d, got %q", formIdxSSHToggle, lbl)
+	if lbl := form.GetFormItem(formIdxTLSMode).GetLabel(); lbl != tlsModeLabel {
+		t.Fatalf("expected TLS mode at index %d, got %q", formIdxTLSMode, lbl)
+	}
+	if idx := form.GetFormItemIndex(sshToggleLabel); idx != formIdxTLSMode+1 {
+		t.Fatalf("expected SSH toggle right after TLS mode, got index %d", idx)
 	}
 
 	setSSHFieldsVisible(form, true, sshFormValues{Host: "bastion.example.com", User: "ec2-user"})
-	if n := form.GetFormItemCount(); n != formIdxSSHKeyPassphrase+1 {
-		t.Fatalf("expected %d items with SSH shown, got %d", formIdxSSHKeyPassphrase+1, n)
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+2+6 {
+		t.Fatalf("expected %d items with SSH shown, got %d", formIdxTLSMode+8, n)
 	}
-	if got := formText(form, formIdxSSHPort); got != "22" {
+	if got := formTextByLabel(form, sshPortLabel); got != "22" {
 		t.Errorf("expected default SSH port 22, got %q", got)
 	}
 
 	setSSHFieldsVisible(form, false, sshFormValues{})
-	if n := form.GetFormItemCount(); n != formIdxSSHToggle+1 {
+	if n := form.GetFormItemCount(); n != formIdxTLSMode+2 {
 		t.Fatalf("expected SSH fields removed, got %d items", n)
+	}
+}
+
+func TestTLSMode_ShowsCertFieldsAndKeepsSSH(t *testing.T) {
+	app := tview.NewApplication()
+	form := findConnectionForm(t, app)
+	dd := form.GetFormItem(formIdxTLSMode).(*tview.DropDown)
+
+	setSSHFieldsVisible(form, true, sshFormValues{Host: "bastion.example.com", User: "ec2-user"})
+
+	// Simulates the user picking Verify-Full: tview fires the selected callback.
+	dd.SetCurrentOption(tlsModeIndex(dbs.TLSVerifyFull))
+	if !tlsFieldsVisible(form) {
+		t.Fatal("expected certificate fields after choosing Verify-Full")
+	}
+	if !sshFieldsVisible(form) || formTextByLabel(form, sshHostLabel) != "bastion.example.com" {
+		t.Fatal("expected SSH fields and values to survive showing TLS fields")
+	}
+	caIdx, toggleIdx := form.GetFormItemIndex(tlsCALabel), form.GetFormItemIndex(sshToggleLabel)
+	if caIdx != formIdxTLSMode+1 || toggleIdx != formIdxTLSMode+4 {
+		t.Fatalf("expected TLS fields before the SSH toggle, got CA=%d toggle=%d", caIdx, toggleIdx)
+	}
+	form.GetFormItem(caIdx).(*tview.InputField).SetText("~/certs/rds-ca.pem")
+
+	// Disable hides the fields; switching back restores the typed path.
+	dd.SetCurrentOption(tlsModeIndex(dbs.TLSDisable))
+	if tlsFieldsVisible(form) {
+		t.Fatal("expected certificate fields hidden for Disable")
+	}
+	dd.SetCurrentOption(tlsModeIndex(dbs.TLSVerifyCA))
+	if got := formTextByLabel(form, tlsCALabel); got != "~/certs/rds-ca.pem" {
+		t.Errorf("expected CA path to survive mode switch, got %q", got)
+	}
+
+	data := readConnectionForm(form)
+	cfg := data.connectConfig()
+	if cfg.TLS == nil || cfg.TLS.Mode != dbs.TLSVerifyCA || cfg.TLS.CAPath != "~/certs/rds-ca.pem" {
+		t.Fatalf("unexpected TLS config: %+v", cfg.TLS)
+	}
+	if cfg.SSH == nil {
+		t.Fatal("expected SSH config alongside TLS")
+	}
+	prof := data.profile()
+	if prof.TLSMode != "Verify-CA" || prof.TLSCAPath != "~/certs/rds-ca.pem" {
+		t.Errorf("unexpected profile TLS fields: %+v", prof)
+	}
+
+	dd.SetCurrentOption(tlsModeIndex(dbs.TLSDisable))
+	if cfg := readConnectionForm(form).connectConfig(); cfg.TLS != nil {
+		t.Errorf("expected no TLS config when disabled, got %+v", cfg.TLS)
 	}
 }
 
@@ -187,7 +241,7 @@ func TestReadConnectionForm_MapsSSHConfig(t *testing.T) {
 }
 
 func TestActiveDSN_UsesActiveNetwork(t *testing.T) {
-	defer CloseActiveTunnel()
+	defer CloseActiveTransport()
 	User, Pass, Host, Port = "app", "pw", "mydb.internal", "3306"
 	defer func() { User, Pass, Host, Port = "", "", "", "" }()
 
@@ -199,35 +253,43 @@ func TestActiveDSN_UsesActiveNetwork(t *testing.T) {
 	if got := activeDSN("shop", ""); got != "app:pw@pheri-ssh-7(mydb.internal:3306)/shop" {
 		t.Errorf("unexpected tunnel DSN: %s", got)
 	}
+	ActiveTLSName = "pheri-tls-3"
+	if got := activeDSN("shop", "parseTime=false"); got != "app:pw@pheri-ssh-7(mydb.internal:3306)/shop?parseTime=false&tls=pheri-tls-3" {
+		t.Errorf("unexpected TLS DSN: %s", got)
+	}
+	if got := activeDSN("shop", ""); got != "app:pw@pheri-ssh-7(mydb.internal:3306)/shop?tls=pheri-tls-3" {
+		t.Errorf("unexpected TLS DSN without params: %s", got)
+	}
 }
 
-func TestCloseActiveTunnel_NilSafeAndResetsNetwork(t *testing.T) {
-	ActiveTunnel = nil
+func TestCloseActiveTransport_NilSafeAndResets(t *testing.T) {
+	ActiveTransport = nil
 	ActiveNetwork = "pheri-ssh-99"
-	CloseActiveTunnel()
-	if ActiveNetwork != "tcp" || ActiveTunnel != nil {
-		t.Errorf("expected reset to tcp/nil, got %q/%v", ActiveNetwork, ActiveTunnel)
+	ActiveTLSName = "pheri-tls-99"
+	CloseActiveTransport()
+	if ActiveNetwork != "tcp" || ActiveTLSName != "" || ActiveTransport != nil {
+		t.Errorf("expected reset to tcp/\"\"/nil, got %q/%q/%v", ActiveNetwork, ActiveTLSName, ActiveTransport)
 	}
 }
 
 func TestSSHToggle_UserToggleKeepsTypedValues(t *testing.T) {
 	app := tview.NewApplication()
 	form := findConnectionForm(t, app)
-	cb := form.GetFormItem(formIdxSSHToggle).(*tview.Checkbox)
+	cb := sshToggle(form)
 
 	// Simulates the user ticking the box: tview fires the changed callback from SetChecked.
 	cb.SetChecked(true)
 	if !sshFieldsVisible(form) {
 		t.Fatal("expected SSH fields after ticking the checkbox")
 	}
-	form.GetFormItem(formIdxSSHHost).(*tview.InputField).SetText("bastion.example.com")
+	form.GetFormItem(form.GetFormItemIndex(sshHostLabel)).(*tview.InputField).SetText("bastion.example.com")
 
 	cb.SetChecked(false)
 	if sshFieldsVisible(form) {
 		t.Fatal("expected SSH fields hidden after unticking")
 	}
 	cb.SetChecked(true)
-	if got := formText(form, formIdxSSHHost); got != "bastion.example.com" {
+	if got := formTextByLabel(form, sshHostLabel); got != "bastion.example.com" {
 		t.Errorf("expected typed SSH host to survive toggle, got %q", got)
 	}
 }
