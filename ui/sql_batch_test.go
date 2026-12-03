@@ -259,3 +259,35 @@ func TestBatchTabRenderingAndSwitching(t *testing.T) {
 		t.Errorf("expected clearBatchResultTabs to reset tab state")
 	}
 }
+
+func TestSplitSQLStatements_PostgresDollarQuoting(t *testing.T) {
+	script := `CREATE FUNCTION add_two(a int, b int) RETURNS int AS $$
+BEGIN
+  RETURN a + b; -- semicolon inside dollar quote
+END;
+$$ LANGUAGE plpgsql;
+DO $fn$
+BEGIN
+  PERFORM pg_sleep(0);
+  IF '$$' = '$$' THEN
+    RAISE NOTICE 'done;';
+  END IF;
+END;
+$fn$;
+SELECT 1;`
+
+	chunks := SplitSQLStatements(script)
+	if len(chunks) != 3 {
+		t.Fatalf("expected 3 statements across dollar-quoted blocks, got %d: %#v", len(chunks), chunks)
+	}
+	if !strings.Contains(chunks[0].SQL, "RETURN a + b;") {
+		t.Errorf("chunk 0 truncated prematurely: %q", chunks[0].SQL)
+	}
+	if !strings.Contains(chunks[1].SQL, "$fn$") || !strings.Contains(chunks[1].SQL, "RAISE NOTICE 'done;';") {
+		t.Errorf("chunk 1 did not preserve $fn$ block: %q", chunks[1].SQL)
+	}
+	if chunks[2].SQL != "SELECT 1" {
+		t.Errorf("chunk 2 = %q, want 'SELECT 1'", chunks[2].SQL)
+	}
+}
+

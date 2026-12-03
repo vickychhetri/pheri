@@ -16,6 +16,7 @@ func saveUIGlobals(t *testing.T) {
 	sQueryPanel, sExpandBtn, sFullBtn := activeQueryPanel, editorExpandButton, editorFullButton
 	sTable, sTableList, sSearch, sScreen := dataTable, tableList, SchemaSearchInput, ActiveScreen
 	sResults := resultsContainer
+	sEngine, sActiveDB, sConnectCfg, sGridSchema := ActiveEngine, ActiveDatabase, ActiveConnectConfig, activeGridSchema
 	t.Cleanup(func() {
 		dataBaseList, allDatabases = sDBList, sAllDBs
 		mainFlex, mainLeftPanel, mainCenterPanel, isSidebarCollapsed = sFlex, sLeft, sCenter, sCollapsed
@@ -23,6 +24,7 @@ func saveUIGlobals(t *testing.T) {
 		activeQueryPanel, editorExpandButton, editorFullButton = sQueryPanel, sExpandBtn, sFullBtn
 		dataTable, tableList, SchemaSearchInput, ActiveScreen = sTable, sTableList, sSearch, sScreen
 		resultsContainer = sResults
+		ActiveEngine, ActiveDatabase, ActiveConnectConfig, activeGridSchema = sEngine, sActiveDB, sConnectCfg, sGridSchema
 		isQueryRunning.Store(false)
 	})
 }

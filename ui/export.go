@@ -4,10 +4,12 @@ package ui
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"mysql-tui/dbs"
 	"mysql-tui/ui/schemaddl"
-	"mysql-tui/util"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,9 +22,151 @@ import (
 )
 
 type ExportItem struct {
+	Schema   string
 	Name     string
-	Type     string // "TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"
+	Type     string // "TABLE", "VIEW", "MATVIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"
 	Selected bool
+}
+
+func (e ExportItem) DisplayName() string {
+	if e.Schema != "" {
+		return e.Schema + "." + e.Name
+	}
+	return e.Name
+}
+
+func listExportItems(db *sql.DB, dbName string) []ExportItem {
+	if db == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	objs, err := listSchemaObjects(ctx, db, dbName)
+	if err != nil {
+		return nil
+	}
+	items := make([]ExportItem, 0, len(objs))
+	for _, o := range objs {
+		items = append(items, ExportItem{
+			Schema:   o.Schema,
+			Name:     o.Name,
+			Type:     o.Type,
+			Selected: true,
+		})
+	}
+	return items
+}
+
+func dumpScriptHeader(eng dbs.Engine, dbName, modeLabel string) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("-- Pheri %s %s\n-- Database: %s\n-- Timestamp: %s\n\n",
+		eng.DisplayName(), modeLabel, dbName, time.Now().Format(time.RFC3339)))
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		b.WriteString("BEGIN;\nSET standard_conforming_strings = on;\nSET client_min_messages = warning;\n\n")
+	} else {
+		b.WriteString("SET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE=\"NO_AUTO_VALUE_ON_ZERO\";\n\n")
+	}
+	return b.String()
+}
+
+func dumpScriptFooter(eng dbs.Engine) string {
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		return "COMMIT;\n"
+	}
+	return "SET FOREIGN_KEY_CHECKS=1;\n"
+}
+
+func formatExportCellLiteral(eng dbs.Engine, val interface{}) string {
+	if val == nil {
+		return "NULL"
+	}
+	isPG := dbs.ParseEngine(string(eng)) == dbs.EnginePostgres
+	switch v := val.(type) {
+	case []byte:
+		if v == nil {
+			return "NULL"
+		}
+		isBinary := false
+		for _, b := range v {
+			if b < 32 && b != 9 && b != 10 && b != 13 {
+				isBinary = true
+				break
+			}
+		}
+		if isBinary {
+			if isPG {
+				return fmt.Sprintf("'\\x%s'::bytea", hex.EncodeToString(v))
+			}
+			return fmt.Sprintf("0x%s", hex.EncodeToString(v))
+		}
+		if isPG {
+			return "'" + strings.ReplaceAll(string(v), "'", "''") + "'"
+		}
+		return "'" + schemaddl.EscapeString(string(v)) + "'"
+	case string:
+		if isPG {
+			return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+		}
+		return "'" + schemaddl.EscapeString(v) + "'"
+	case bool:
+		if isPG {
+			if v {
+				return "TRUE"
+			}
+			return "FALSE"
+		}
+		if v {
+			return "1"
+		}
+		return "0"
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return fmt.Sprintf("%v", v)
+	case time.Time:
+		if v.Nanosecond() != 0 {
+			return "'" + v.Format("2006-01-02 15:04:05.999999") + "'"
+		}
+		return "'" + v.Format("2006-01-02 15:04:05") + "'"
+	case [16]byte:
+		return fmt.Sprintf("'%08x-%04x-%04x-%04x-%012x'", v[0:4], v[4:6], v[6:8], v[8:10], v[10:16])
+	default:
+		s := fmt.Sprintf("%v", v)
+		if isPG {
+			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+		}
+		return "'" + schemaddl.EscapeString(s) + "'"
+	}
+}
+
+func buildPostgresSequenceResetSQL(db *sql.DB, schemaName, tableName string) string {
+	if db == nil {
+		return ""
+	}
+	schema := activeTableQualifier("", schemaName)
+	target := dbs.EnginePostgres.QuoteQualified(schema, tableName)
+	rows, err := db.Query(`
+		SELECT a.attname, pg_get_serial_sequence($1, a.attname)
+		FROM pg_catalog.pg_attribute a
+		JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = $2 AND c.relname = $3
+		  AND a.attnum > 0 AND NOT a.attisdropped`, target, schema, tableName)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	var sb strings.Builder
+	for rows.Next() {
+		var col string
+		var seq sql.NullString
+		if rows.Scan(&col, &seq) == nil && seq.Valid && seq.String != "" {
+			qCol := dbs.EnginePostgres.QuoteIdentifier(col)
+			sb.WriteString(fmt.Sprintf("SELECT pg_catalog.setval(%s, COALESCE((SELECT MAX(%s) FROM %s), 1), true);\n",
+				dbs.EnginePostgres.FormatStringLiteral(seq.String), qCol, target))
+		}
+	}
+	return sb.String()
 }
 
 type InteractiveExportOptions struct {
@@ -34,61 +178,7 @@ type InteractiveExportOptions struct {
 }
 
 func ShowExportWizardModal(app *tview.Application, db *sql.DB, dbName string) {
-	// Fetch all objects from database
-	var items []ExportItem
-
-	// 1. Tables & Views
-	tRows, err := db.Query("SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = ?", dbName)
-	if err == nil {
-		defer tRows.Close()
-		for tRows.Next() {
-			var name, tType string
-			if err := tRows.Scan(&name, &tType); err == nil {
-				kind := "TABLE"
-				if strings.Contains(tType, "VIEW") {
-					kind = "VIEW"
-				}
-				items = append(items, ExportItem{Name: name, Type: kind, Selected: true})
-			}
-		}
-	}
-
-	// 2. Routines (Procedures & Functions)
-	rRows, err := db.Query("SELECT routine_name, routine_type FROM information_schema.routines WHERE routine_schema = ?", dbName)
-	if err == nil {
-		defer rRows.Close()
-		for rRows.Next() {
-			var name, rType string
-			if err := rRows.Scan(&name, &rType); err == nil {
-				items = append(items, ExportItem{Name: name, Type: strings.ToUpper(rType), Selected: true})
-			}
-		}
-	}
-
-	// 3. Triggers
-	trRows, err := db.Query("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = ?", dbName)
-	if err == nil {
-		defer trRows.Close()
-		for trRows.Next() {
-			var name string
-			if err := trRows.Scan(&name); err == nil {
-				items = append(items, ExportItem{Name: name, Type: "TRIGGER", Selected: true})
-			}
-		}
-	}
-
-	// 4. Events
-	evRows, err := db.Query("SELECT event_name FROM information_schema.events WHERE event_schema = ?", dbName)
-	if err == nil {
-		defer evRows.Close()
-		for evRows.Next() {
-			var name string
-			if err := evRows.Scan(&name); err == nil {
-				items = append(items, ExportItem{Name: name, Type: "EVENT", Selected: true})
-			}
-		}
-	}
-
+	items := listExportItems(db, dbName)
 	showItemSelector(app, db, dbName, items)
 }
 
@@ -100,13 +190,13 @@ func FormatExportItemLabel(item ExportItem) string {
 		raw = fmt.Sprintf(" %s %s  [white::b]%s[-::-]",
 			fmt.Sprintf("[lime::b]%s[-::-]", tview.Escape("[X]")),
 			badge,
-			item.Name,
+			item.DisplayName(),
 		)
 	} else {
 		raw = fmt.Sprintf(" %s [gray::d]%-5s[-::-]  [gray]%s[-::-]",
 			fmt.Sprintf("[gray::d]%s[-::-]", tview.Escape("[ ]")),
 			item.Type,
-			item.Name,
+			item.DisplayName(),
 		)
 	}
 	return FormatThemeMarkup(raw)
@@ -140,6 +230,9 @@ func filterExportItems(items []ExportItem, query string) []int {
 	} else if strings.HasPrefix(query, "trig:") || strings.HasPrefix(query, "trigger:") {
 		typeFilter = "TRIGGER"
 		nameFilter = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(query, "trigger:"), "trig:"))
+	} else if strings.HasPrefix(query, "matview:") || strings.HasPrefix(query, "mview:") {
+		typeFilter = "MATVIEW"
+		nameFilter = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(query, "matview:"), "mview:"))
 	} else if strings.HasPrefix(query, "event:") {
 		typeFilter = "EVENT"
 		nameFilter = strings.TrimSpace(strings.TrimPrefix(query, "event:"))
@@ -150,7 +243,7 @@ func filterExportItems(items []ExportItem, query string) []int {
 		if typeFilter != "" && !strings.EqualFold(it.Type, typeFilter) {
 			continue
 		}
-		if nameFilter == "" || strings.Contains(strings.ToLower(it.Name), nameFilter) {
+		if nameFilter == "" || strings.Contains(strings.ToLower(it.DisplayName()), nameFilter) {
 			indices = append(indices, i)
 		}
 	}
@@ -449,10 +542,9 @@ func executeInteractiveExport(app *tview.Application, db *sql.DB, dbName string,
 			_ = os.MkdirAll(dir, 0755)
 		}
 
+		eng := activeEngine()
 		var summary strings.Builder
-		summary.WriteString(fmt.Sprintf("-- Pheri MySQL Export Dump\n-- Database: %s\n-- Timestamp: %s\n\n",
-			dbName, time.Now().Format(time.RFC3339)))
-		summary.WriteString("SET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE=\"NO_AUTO_VALUE_ON_ZERO\";\n\n")
+		summary.WriteString(dumpScriptHeader(eng, dbName, "Export Dump"))
 
 		exportedCounts := map[string]int{}
 
@@ -461,67 +553,31 @@ func executeInteractiveExport(app *tview.Application, db *sql.DB, dbName string,
 				continue
 			}
 
-			switch item.Type {
-			case "TABLE":
-				appendLog(logView, "  [green]• Exporting Table: [white]"+item.Name)
-				if opts.IncludeSchema {
-					ddl, err := getTableDDL(db, dbName, item.Name)
-					if err == nil {
-						summary.WriteString(fmt.Sprintf("-- Table structure for `%s`\nDROP TABLE IF EXISTS `%s`;\n%s;\n\n", item.Name, item.Name, ddl))
-					}
-				}
-				if opts.IncludeData {
-					dataSQL, count := getTableDataSQL(db, dbName, item.Name)
-					summary.WriteString(dataSQL + "\n\n")
-					exportedCounts["Rows"] += count
-				}
-				exportedCounts["Tables"]++
-
-			case "VIEW":
-				appendLog(logView, "  [green]• Exporting View: [white]"+item.Name)
-				if opts.IncludeSchema {
-					ddl, err := getViewDDL(db, dbName, item.Name)
-					if err == nil {
-						summary.WriteString(fmt.Sprintf("-- View structure for `%s`\nDROP VIEW IF EXISTS `%s`;\n%s;\n\n", item.Name, item.Name, ddl))
-						exportedCounts["Views"]++
-					}
-				}
-
-			case "PROCEDURE":
-				appendLog(logView, "  [green]• Exporting Procedure: [white]"+item.Name)
-				ddl, err := GetProcedureDDL(db, dbName, item.Name)
-				if err == nil {
-					summary.WriteString(fmt.Sprintf("-- Procedure `%s`\nDROP PROCEDURE IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
+			res := processParallelExportItem(db, dbName, item, opts)
+			if res.Err == nil && res.Content != "" {
+				appendLog(logView, fmt.Sprintf("  [green]• Exporting %s: [white]%s", item.Type, item.DisplayName()))
+				summary.WriteString(res.Content)
+				switch item.Type {
+				case "TABLE":
+					exportedCounts["Tables"]++
+					exportedCounts["Rows"] += res.RowCount
+				case "VIEW", "MATVIEW":
+					exportedCounts["Views"]++
+				case "PROCEDURE":
 					exportedCounts["Procedures"]++
-				}
-
-			case "FUNCTION":
-				appendLog(logView, "  [green]• Exporting Function: [white]"+item.Name)
-				ddl, err := GetFunctionDDL(db, dbName, item.Name)
-				if err == nil {
-					summary.WriteString(fmt.Sprintf("-- Function `%s`\nDROP FUNCTION IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
+				case "FUNCTION":
 					exportedCounts["Functions"]++
-				}
-
-			case "TRIGGER":
-				appendLog(logView, "  [green]• Exporting Trigger: [white]"+item.Name)
-				ddl, err := schemaddl.GetTriggerDDL(db, dbName, item.Name)
-				if err == nil {
-					summary.WriteString(fmt.Sprintf("-- Trigger `%s`\nDROP TRIGGER IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
+				case "TRIGGER":
 					exportedCounts["Triggers"]++
-				}
-
-			case "EVENT":
-				appendLog(logView, "  [green]• Exporting Event: [white]"+item.Name)
-				ddl, err := schemaddl.GetEventDDL(db, dbName, item.Name)
-				if err == nil {
-					summary.WriteString(fmt.Sprintf("-- Event `%s`\nDROP EVENT IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
+				case "EVENT":
 					exportedCounts["Events"]++
 				}
+			} else if res.Err != nil {
+				appendLog(logView, fmt.Sprintf("  [yellow]Skipped %s %s: %v", item.Type, item.DisplayName(), res.Err))
 			}
 		}
 
-		summary.WriteString("SET FOREIGN_KEY_CHECKS=1;\n")
+		summary.WriteString(dumpScriptFooter(eng))
 
 		err := writeExportFile(opts.OutputPath, []byte(summary.String()))
 		if err != nil {
@@ -555,60 +611,64 @@ type ParallelExportResult struct {
 }
 
 func processParallelExportItem(db *sql.DB, dbName string, item ExportItem, opts InteractiveExportOptions) ParallelExportResult {
+	eng := activeEngine()
+	isPG := eng == dbs.EnginePostgres
+	target := exportObjectTarget(eng, dbName, item)
 	var sb strings.Builder
 	rowCount := 0
 
 	switch item.Type {
 	case "TABLE":
 		if opts.IncludeSchema {
-			ddl, err := getTableDDL(db, dbName, item.Name)
+			ddl, err := fetchObjectDDL(db, dbName, DBObject{Schema: item.Schema, Name: item.Name, Type: "TABLE"})
 			if err != nil {
 				return ParallelExportResult{Item: item, Err: err}
 			}
-			sb.WriteString(fmt.Sprintf("-- Table structure for `%s`\nDROP TABLE IF EXISTS `%s`;\n%s;\n\n", item.Name, item.Name, ddl))
+			sb.WriteString(fmt.Sprintf("-- Table structure for %s\nDROP TABLE IF EXISTS %s", item.DisplayName(), target))
+			if isPG {
+				sb.WriteString(" CASCADE;\n")
+			} else {
+				sb.WriteString(";\n")
+			}
+			sb.WriteString(strings.TrimRight(ddl, "; \n") + ";\n\n")
 		}
 		if opts.IncludeData {
-			dataSQL, count := getTableDataSQL(db, dbName, item.Name)
-			sb.WriteString(dataSQL + "\n\n")
+			dataSQL, count := getTableDataSQLWithSchema(db, dbName, item.Schema, item.Name)
+			sb.WriteString(dataSQL + "\n")
+			if isPG {
+				if seqSQL := buildPostgresSequenceResetSQL(db, item.Schema, item.Name); seqSQL != "" {
+					sb.WriteString(seqSQL + "\n")
+				}
+			}
 			rowCount = count
 		}
 
-	case "VIEW":
+	case "VIEW", "MATVIEW":
 		if opts.IncludeSchema {
-			ddl, err := getViewDDL(db, dbName, item.Name)
+			ddl, err := fetchObjectDDL(db, dbName, DBObject{Schema: item.Schema, Name: item.Name, Type: item.Type})
 			if err != nil {
 				return ParallelExportResult{Item: item, Err: err}
 			}
-			sb.WriteString(fmt.Sprintf("-- View structure for `%s`\nDROP VIEW IF EXISTS `%s`;\n%s;\n\n", item.Name, item.Name, ddl))
+			dropKW := "VIEW"
+			if item.Type == "MATVIEW" {
+				dropKW = "MATERIALIZED VIEW"
+			}
+			sb.WriteString(fmt.Sprintf("-- %s structure for %s\nDROP %s IF EXISTS %s;\n%s;\n\n",
+				item.Type, item.DisplayName(), dropKW, target, strings.TrimRight(ddl, "; \n")))
 		}
 
-	case "PROCEDURE":
-		ddl, err := GetProcedureDDL(db, dbName, item.Name)
+	case "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT":
+		ddl, err := fetchObjectDDL(db, dbName, DBObject{Schema: item.Schema, Name: item.Name, Type: item.Type})
 		if err != nil {
 			return ParallelExportResult{Item: item, Err: err}
 		}
-		sb.WriteString(fmt.Sprintf("-- Procedure `%s`\nDROP PROCEDURE IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
-
-	case "FUNCTION":
-		ddl, err := GetFunctionDDL(db, dbName, item.Name)
-		if err != nil {
-			return ParallelExportResult{Item: item, Err: err}
+		sb.WriteString(fmt.Sprintf("-- %s %s\n", item.Type, item.DisplayName()))
+		if isPG {
+			sb.WriteString(strings.TrimRight(ddl, "; \n") + ";\n\n")
+		} else {
+			sb.WriteString(fmt.Sprintf("DROP %s IF EXISTS %s;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n",
+				item.Type, target, strings.TrimRight(ddl, "; \n")))
 		}
-		sb.WriteString(fmt.Sprintf("-- Function `%s`\nDROP FUNCTION IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
-
-	case "TRIGGER":
-		ddl, err := schemaddl.GetTriggerDDL(db, dbName, item.Name)
-		if err != nil {
-			return ParallelExportResult{Item: item, Err: err}
-		}
-		sb.WriteString(fmt.Sprintf("-- Trigger `%s`\nDROP TRIGGER IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
-
-	case "EVENT":
-		ddl, err := schemaddl.GetEventDDL(db, dbName, item.Name)
-		if err != nil {
-			return ParallelExportResult{Item: item, Err: err}
-		}
-		sb.WriteString(fmt.Sprintf("-- Event `%s`\nDROP EVENT IF EXISTS `%s`;\nDELIMITER $$\n%s $$\nDELIMITER ;\n\n", item.Name, item.Name, ddl))
 	}
 
 	return ParallelExportResult{
@@ -616,6 +676,17 @@ func processParallelExportItem(db *sql.DB, dbName string, item ExportItem, opts 
 		Content:  sb.String(),
 		RowCount: rowCount,
 	}
+}
+
+func exportObjectTarget(eng dbs.Engine, dbName string, item ExportItem) string {
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		schema := item.Schema
+		if strings.TrimSpace(schema) == "" {
+			schema = "public"
+		}
+		return eng.QuoteQualified(schema, item.Name)
+	}
+	return eng.QuoteIdentifier(item.Name)
 }
 
 // ShowParallelWorkerExportModal launches the separate concurrent worker pool export feature (Ctrl+W)
@@ -634,57 +705,7 @@ func ShowParallelWorkerExportModal(app *tview.Application, db *sql.DB, dbName st
 	go func() {
 		appendLog(logView, "[cyan::b]Launching Parallel Go Goroutine Worker Pool Export...\n\n")
 
-		// 1. Fetch items to export
-		var items []ExportItem
-
-		tRows, err := db.Query("SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = ?", dbName)
-		if err == nil {
-			defer tRows.Close()
-			for tRows.Next() {
-				var name, tType string
-				if err := tRows.Scan(&name, &tType); err == nil {
-					kind := "TABLE"
-					if strings.Contains(tType, "VIEW") {
-						kind = "VIEW"
-					}
-					items = append(items, ExportItem{Name: name, Type: kind, Selected: true})
-				}
-			}
-		}
-
-		rRows, err := db.Query("SELECT routine_name, routine_type FROM information_schema.routines WHERE routine_schema = ?", dbName)
-		if err == nil {
-			defer rRows.Close()
-			for rRows.Next() {
-				var name, rType string
-				if err := rRows.Scan(&name, &rType); err == nil {
-					items = append(items, ExportItem{Name: name, Type: strings.ToUpper(rType), Selected: true})
-				}
-			}
-		}
-
-		trRows, err := db.Query("SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = ?", dbName)
-		if err == nil {
-			defer trRows.Close()
-			for trRows.Next() {
-				var name string
-				if err := trRows.Scan(&name); err == nil {
-					items = append(items, ExportItem{Name: name, Type: "TRIGGER", Selected: true})
-				}
-			}
-		}
-
-		evRows, err := db.Query("SELECT event_name FROM information_schema.events WHERE event_schema = ?", dbName)
-		if err == nil {
-			defer evRows.Close()
-			for evRows.Next() {
-				var name string
-				if err := evRows.Scan(&name); err == nil {
-					items = append(items, ExportItem{Name: name, Type: "EVENT", Selected: true})
-				}
-			}
-		}
-
+		items := listExportItems(db, dbName)
 		if len(items) == 0 {
 			appendLog(logView, "[red]No exportable objects found in database.")
 			return
@@ -738,27 +759,26 @@ func ShowParallelWorkerExportModal(app *tview.Application, db *sql.DB, dbName st
 			close(results)
 		}()
 
+		eng := activeEngine()
 		var summary strings.Builder
-		summary.WriteString(fmt.Sprintf("-- Pheri MySQL Parallel Export Dump\n-- Database: %s\n-- Timestamp: %s\n\n",
-			dbName, time.Now().Format(time.RFC3339)))
-		summary.WriteString("SET FOREIGN_KEY_CHECKS=0;\nSET SQL_MODE=\"NO_AUTO_VALUE_ON_ZERO\";\n\n")
+		summary.WriteString(dumpScriptHeader(eng, dbName, "Parallel Export Dump"))
 
 		exportedCounts := map[string]int{}
 
 		for res := range results {
 			if res.Err != nil {
-				appendLog(logView, fmt.Sprintf("  [red]Failed [%s] %s: %v", res.Item.Type, res.Item.Name, res.Err))
+				appendLog(logView, fmt.Sprintf("  [red]Failed [%s] %s: %v", res.Item.Type, res.Item.DisplayName(), res.Err))
 				continue
 			}
 
-			appendLog(logView, fmt.Sprintf("  [green]• Parallel Exported [%s]: [white]%s", res.Item.Type, res.Item.Name))
-			summary.WriteString(res.Content + "\n\n")
+			appendLog(logView, fmt.Sprintf("  [green]• Parallel Exported [%s]: [white]%s", res.Item.Type, res.Item.DisplayName()))
+			summary.WriteString(res.Content + "\n")
 
 			switch res.Item.Type {
 			case "TABLE":
 				exportedCounts["Tables"]++
 				exportedCounts["Rows"] += res.RowCount
-			case "VIEW":
+			case "VIEW", "MATVIEW":
 				exportedCounts["Views"]++
 			case "PROCEDURE":
 				exportedCounts["Procedures"]++
@@ -771,9 +791,9 @@ func ShowParallelWorkerExportModal(app *tview.Application, db *sql.DB, dbName st
 			}
 		}
 
-		summary.WriteString("SET FOREIGN_KEY_CHECKS=1;\n")
+		summary.WriteString(dumpScriptFooter(eng))
 
-		err = writeExportFile(opts.OutputPath, []byte(summary.String()))
+		err := writeExportFile(opts.OutputPath, []byte(summary.String()))
 		if err != nil {
 			appendLog(logView, fmt.Sprintf("\n[red::b]Parallel Export Error: %v", err))
 		} else {
@@ -801,23 +821,26 @@ func appendLog(view *tview.TextView, msg string) {
 }
 
 func getTableDDL(db *sql.DB, dbName, tableName string) (string, error) {
-	query := fmt.Sprintf("SHOW CREATE TABLE `%s`.`%s`", dbName, tableName)
-	row := db.QueryRow(query)
-	var name, ddl string
-	err := row.Scan(&name, &ddl)
-	return ddl, err
+	return fetchObjectDDL(db, dbName, DBObject{Schema: activeGridSchema, Name: tableName, Type: "TABLE"})
 }
 
 func getViewDDL(db *sql.DB, dbName, viewName string) (string, error) {
-	query := fmt.Sprintf("SHOW CREATE VIEW `%s`.`%s`", dbName, viewName)
-	row := db.QueryRow(query)
-	var name, ddl, charset, collation string
-	err := row.Scan(&name, &ddl, &charset, &collation)
-	return ddl, err
+	return fetchObjectDDL(db, dbName, DBObject{Schema: activeGridSchema, Name: viewName, Type: "VIEW"})
 }
 
 func getTableDataSQL(db *sql.DB, dbName, tableName string) (string, int) {
-	query := fmt.Sprintf("SELECT * FROM `%s`.`%s`", dbName, tableName)
+	return getTableDataSQLWithSchema(db, dbName, activeGridSchema, tableName)
+}
+
+func getTableDataSQLWithSchema(db *sql.DB, dbName, schemaName, tableName string) (string, int) {
+	eng := activeEngine()
+	targetSelect := quoteActiveTable(dbName, schemaName, tableName)
+	targetInsert := eng.QuoteIdentifier(tableName)
+	if eng == dbs.EnginePostgres {
+		targetInsert = targetSelect
+	}
+
+	query := fmt.Sprintf("SELECT * FROM %s", targetSelect)
 	rows, err := db.Query(query)
 	if err != nil {
 		return "", 0
@@ -830,11 +853,11 @@ func getTableDataSQL(db *sql.DB, dbName, tableName string) (string, int) {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("-- Data for `%s`\n", tableName))
+	sb.WriteString(fmt.Sprintf("-- Data for %s\n", targetInsert))
 
 	quotedCols := make([]string, len(cols))
 	for i, c := range cols {
-		quotedCols[i] = util.QuoteIdentifier(c)
+		quotedCols[i] = eng.QuoteIdentifier(c)
 	}
 
 	rowCount := 0
@@ -851,22 +874,11 @@ func getTableDataSQL(db *sql.DB, dbName, tableName string) (string, int) {
 
 		valStrs := make([]string, len(cols))
 		for i, val := range values {
-			if val == nil {
-				valStrs[i] = "NULL"
-			} else {
-				switch v := val.(type) {
-				case []byte:
-					valStrs[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(string(v), "'", "''"))
-				case string:
-					valStrs[i] = fmt.Sprintf("'%s'", strings.ReplaceAll(v, "'", "''"))
-				default:
-					valStrs[i] = fmt.Sprintf("'%v'", v)
-				}
-			}
+			valStrs[i] = formatExportCellLiteral(eng, val)
 		}
 
 		sb.WriteString(fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);\n",
-			util.QuoteIdentifier(tableName),
+			targetInsert,
 			strings.Join(quotedCols, ", "),
 			strings.Join(valStrs, ", ")))
 	}
@@ -875,19 +887,11 @@ func getTableDataSQL(db *sql.DB, dbName, tableName string) (string, int) {
 }
 
 func GetProcedureDDL(db *sql.DB, dbName, procName string) (string, error) {
-	query := fmt.Sprintf("SHOW CREATE PROCEDURE `%s`.`%s`", dbName, procName)
-	row := db.QueryRow(query)
-	var proc, sqlMode, createStmt, charset, collation string
-	err := row.Scan(&proc, &sqlMode, &createStmt, &charset, &collation)
-	return createStmt, err
+	return fetchObjectDDL(db, dbName, DBObject{Schema: activeGridSchema, Name: procName, Type: "PROCEDURE"})
 }
 
 func GetFunctionDDL(db *sql.DB, dbName, funcName string) (string, error) {
-	query := fmt.Sprintf("SHOW CREATE FUNCTION `%s`.`%s`", dbName, funcName)
-	row := db.QueryRow(query)
-	var fn, sqlMode, createStmt, charset, collation string
-	err := row.Scan(&fn, &sqlMode, &createStmt, &charset, &collation)
-	return createStmt, err
+	return fetchObjectDDL(db, dbName, DBObject{Schema: activeGridSchema, Name: funcName, Type: "FUNCTION"})
 }
 
 // writeExportFile writes content to outputPath. If outputPath ends with ".gz", it compresses the content using gzip.

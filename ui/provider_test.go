@@ -1,0 +1,247 @@
+package ui
+
+import (
+	"mysql-tui/dbs"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rivo/tview"
+)
+
+func buildGridTable(cols []string, rows [][]string) *tview.Table {
+	t := tview.NewTable()
+	for c, col := range cols {
+		hdr := NewGridCellString(col, col)
+		hdr.IsHeader = true
+		cell := tview.NewTableCell(" " + col + " ").SetReference(hdr)
+		t.SetCell(0, c, cell)
+	}
+	for r, row := range rows {
+		for c, val := range row {
+			var gc *GridCell
+			if val == "__NULL__" {
+				gc = NewGridCellNull(cols[c])
+			} else {
+				gc = NewGridCellString(cols[c], val)
+			}
+			t.SetCell(r+1, c, tview.NewTableCell(val).SetReference(gc))
+		}
+	}
+	return t
+}
+
+func TestProviderDialectHelpers_PostgresAndMySQL(t *testing.T) {
+	saveUIGlobals(t)
+
+	// MySQL defaults
+	ActiveEngine = dbs.EngineMySQL
+	activeGridSchema = ""
+	if got := quoteIdent(`my"tbl`); got != "`my\"tbl`" {
+		t.Errorf("MySQL quoteIdent = %q", got)
+	}
+	if got := activeTableQualifier("sakila", "public"); got != "sakila" {
+		t.Errorf("MySQL activeTableQualifier = %q, want sakila", got)
+	}
+	if got := placeholder(2); got != "?" {
+		t.Errorf("MySQL placeholder(2) = %q, want ?", got)
+	}
+	if got := formatSQLLiteral("a'b\\c"); got != `'a''b\\c'` {
+		t.Errorf("MySQL formatSQLLiteral = %q", got)
+	}
+
+	// Postgres mode
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "analytics"
+	if got := quoteIdent(`my"tbl`); got != `"my""tbl"` {
+		t.Errorf("Postgres quoteIdent = %q", got)
+	}
+	if got := activeTableQualifier("mydb", ""); got != "public" {
+		t.Errorf("Postgres default activeTableQualifier = %q, want public", got)
+	}
+	if got := activeTableQualifier("mydb", "analytics"); got != "analytics" {
+		t.Errorf("Postgres activeTableQualifier = %q, want analytics", got)
+	}
+	if got := quoteActiveTable("mydb", "analytics", "events"); got != `"analytics"."events"` {
+		t.Errorf("Postgres quoteActiveTable = %q", got)
+	}
+	if got := placeholder(3); got != "$3" {
+		t.Errorf("Postgres placeholder(3) = %q, want $3", got)
+	}
+	if got := formatSQLLiteral("O'Reilly\\path"); got != `'O''Reilly\path'` {
+		t.Errorf("Postgres formatSQLLiteral = %q", got)
+	}
+}
+
+func TestDBObjectDisplayName(t *testing.T) {
+	if got := (DBObject{Name: "users", Type: "TABLE"}).DisplayName(); got != "users" {
+		t.Errorf("DisplayName without schema = %q, want users", got)
+	}
+	if got := (DBObject{Schema: "public", Name: "users", Type: "TABLE"}).DisplayName(); got != "public.users" {
+		t.Errorf("DisplayName with schema = %q, want public.users", got)
+	}
+}
+
+func TestFormatScannedCell(t *testing.T) {
+	ts := time.Date(2026, 3, 15, 10, 20, 30, 0, time.UTC)
+	tsMicro := time.Date(2026, 3, 15, 10, 20, 30, 123456000, time.UTC)
+	uuidBytes := [16]byte{0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+
+	tests := []struct {
+		name     string
+		in       interface{}
+		wantVal  string
+		wantNull bool
+	}{
+		{"nil", nil, "", true},
+		{"nil byte slice", []byte(nil), "", true},
+		{"bytes", []byte("hello"), "hello", false},
+		{"empty bytes", []byte(""), "", false},
+		{"string", "world", "world", false},
+		{"bool true", true, "true", false},
+		{"int64", int64(42), "42", false},
+		{"time sec", ts, "2026-03-15 10:20:30", false},
+		{"time micro", tsMicro, "2026-03-15 10:20:30.123456", false},
+		{"uuid 16 bytes", uuidBytes, "12345678-9abc-def0-1122-334455667788", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			val, isNull := formatScannedCell(tc.in)
+			if val != tc.wantVal || isNull != tc.wantNull {
+				t.Errorf("formatScannedCell(%v) = (%q, %v), want (%q, %v)", tc.in, val, isNull, tc.wantVal, tc.wantNull)
+			}
+		})
+	}
+}
+
+func TestBuildBrowseAndSortQueries_Postgres(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "public"
+
+	q := BuildBrowseQuery("appdb", "users", "created_at", SortDesc, 100, 200)
+	want := `SELECT * FROM "public"."users" ORDER BY "created_at" DESC LIMIT 100 OFFSET 200`
+	if q != want {
+		t.Errorf("BuildBrowseQuery = %q, want %q", q, want)
+	}
+
+	sorted, ok := ApplySortToSQLQuery(`SELECT id, name FROM "public"."users" WHERE active = true LIMIT 50`, "name", SortAsc)
+	if !ok {
+		t.Fatalf("expected ApplySortToSQLQuery to succeed")
+	}
+	wantSorted := `SELECT id, name FROM "public"."users" WHERE active = true ORDER BY "name" ASC LIMIT 50`
+	if sorted != wantSorted {
+		t.Errorf("ApplySortToSQLQuery = %q, want %q", sorted, wantSorted)
+	}
+}
+
+func TestBuildParameterizedDeleteQuery_Postgres(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "public"
+
+	tbl := buildGridTable([]string{"id", "email", "deleted_at"}, [][]string{{"7", "a@b.com", "__NULL__"}})
+
+	// With primary key: no LIMIT 1, $1 placeholder
+	qPK, argsPK, previewPK, err := BuildParameterizedDeleteQuery("appdb", "users", tbl, 1, []string{"id"})
+	if err != nil {
+		t.Fatalf("unexpected error with PK: %v", err)
+	}
+	wantPK := `DELETE FROM "public"."users" WHERE "id" = $1`
+	if qPK != wantPK {
+		t.Errorf("PK delete query = %q, want %q", qPK, wantPK)
+	}
+	if len(argsPK) != 1 || argsPK[0] != "7" {
+		t.Errorf("PK delete args = %v, want [7]", argsPK)
+	}
+	if previewPK != `DELETE FROM "public"."users" WHERE "id" = '7'` {
+		t.Errorf("PK delete preview = %q", previewPK)
+	}
+
+	// Without primary key: uses ctid subquery instead of LIMIT 1
+	qNoPK, argsNoPK, _, err := BuildParameterizedDeleteQuery("appdb", "users", tbl, 1, nil)
+	if err != nil {
+		t.Fatalf("unexpected error without PK: %v", err)
+	}
+	wantNoPK := `DELETE FROM "public"."users" WHERE ctid = (SELECT ctid FROM "public"."users" WHERE "id" = $1 AND "email" = $2 AND "deleted_at" IS NULL LIMIT 1)`
+	if qNoPK != wantNoPK {
+		t.Errorf("keyless delete query = %q, want %q", qNoPK, wantNoPK)
+	}
+	if len(argsNoPK) != 2 || argsNoPK[0] != "7" || argsNoPK[1] != "a@b.com" {
+		t.Errorf("keyless delete args = %v", argsNoPK)
+	}
+}
+
+func TestBuildParameterizedInsertQuery_Postgres(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "billing"
+
+	cols := []TableColumnMeta{
+		{Name: "id", DataType: "integer", HasDefault: true, DefaultValue: "nextval('invoices_id_seq'::regclass)"},
+		{Name: "ext_id", DataType: "integer", Extra: "IDENTITY"},
+		{Name: "amount", DataType: "numeric"},
+		{Name: "note", DataType: "text", IsNullable: true},
+	}
+
+	if !cols[0].IsAutoGenerated() || !cols[1].IsAutoGenerated() {
+		t.Errorf("expected nextval and IDENTITY columns to report IsAutoGenerated() == true")
+	}
+
+	vals := map[string]InsertFieldValue{
+		"amount": {Text: "99.50"},
+		"note":   {IsNull: true},
+	}
+	q, args, preview, err := BuildParameterizedInsertQuery("appdb", "invoices", cols, vals)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantQ := `INSERT INTO "billing"."invoices" ("amount", "note") VALUES ($1, $2)`
+	if q != wantQ {
+		t.Errorf("insert query = %q, want %q", q, wantQ)
+	}
+	if len(args) != 2 || args[0] != "99.50" || args[1] != nil {
+		t.Errorf("insert args = %#v", args)
+	}
+	if !strings.Contains(preview, `VALUES ('99.50', NULL)`) {
+		t.Errorf("insert preview = %q", preview)
+	}
+
+	// All defaults (0 columns inserted) uses DEFAULT VALUES on Postgres
+	colsAutoOnly := []TableColumnMeta{
+		{Name: "id", DataType: "integer", HasDefault: true, DefaultValue: "nextval('seq'::regclass)"},
+	}
+	qDef, argsDef, _, err := BuildParameterizedInsertQuery("appdb", "invoices", colsAutoOnly, map[string]InsertFieldValue{})
+	if err != nil {
+		t.Fatalf("unexpected error for DEFAULT VALUES: %v", err)
+	}
+	if qDef != `INSERT INTO "billing"."invoices" DEFAULT VALUES` {
+		t.Errorf("default values query = %q", qDef)
+	}
+	if len(argsDef) != 0 {
+		t.Errorf("expected 0 args for DEFAULT VALUES, got %v", argsDef)
+	}
+}
+
+func TestFormatRowAsSQLInsert_Postgres(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "public"
+
+	data := &RowCopyData{
+		Columns:   []string{"id", "title", "deleted_at"},
+		DBName:    "appdb",
+		TableName: "posts",
+		Cells: []*GridCell{
+			NewGridCellString("id", "1"),
+			NewGridCellString("title", "O'Reilly"),
+			NewGridCellNull("deleted_at"),
+		},
+	}
+	got := FormatRowAsSQLInsert(data)
+	want := `INSERT INTO "public"."posts" ("id", "title", "deleted_at") VALUES (1, 'O''Reilly', NULL);`
+	if got != want {
+		t.Errorf("FormatRowAsSQLInsert = %q, want %q", got, want)
+	}
+}

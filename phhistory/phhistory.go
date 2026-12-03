@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -81,38 +82,55 @@ func Close() error {
 	return nil
 }
 
-func ReplacePlaceholders(query string, args ...interface{}) string {
-	var replacedQuery string
-	argIndex := 0
-
-	// Iterate over each character in the query string
-	for i := 0; i < len(query); i++ {
-		if query[i] == '?' {
-			// Check if we still have arguments to replace
-			if argIndex < len(args) {
-				arg := args[argIndex]
-				// Replace the ? with the appropriate value
-				switch v := arg.(type) {
-				case string:
-					replacedQuery += "'" + v + "'"
-				case int, int64:
-					replacedQuery += fmt.Sprintf("%v", v)
-				case float64:
-					replacedQuery += fmt.Sprintf("%v", v)
-				case bool:
-					replacedQuery += fmt.Sprintf("%v", v)
-				default:
-					replacedQuery += fmt.Sprintf("%v", v)
-				}
-				argIndex++
-			}
-		} else {
-			// Append other characters to the final query string
-			replacedQuery += string(query[i])
-		}
+func formatPreviewArg(arg interface{}) string {
+	if arg == nil {
+		return "NULL"
 	}
+	switch v := arg.(type) {
+	case string:
+		return "'" + strings.ReplaceAll(v, `'`, `''`) + "'"
+	case int, int64, float64, bool:
+		return fmt.Sprintf("%v", v)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
 
-	return replacedQuery
+// ReplacePlaceholders substitutes positional ? and $1..$N placeholders with readable literal previews.
+func ReplacePlaceholders(query string, args ...interface{}) string {
+	var b strings.Builder
+	argIndex := 0
+	n := len(query)
+	inSingle := false
+
+	for i := 0; i < n; i++ {
+		c := query[i]
+		if c == '\'' {
+			inSingle = !inSingle
+			b.WriteByte(c)
+			continue
+		}
+		if !inSingle && c == '?' && argIndex < len(args) {
+			b.WriteString(formatPreviewArg(args[argIndex]))
+			argIndex++
+			continue
+		}
+		if !inSingle && c == '$' && i+1 < n && query[i+1] >= '1' && query[i+1] <= '9' {
+			j := i + 1
+			num := 0
+			for j < n && query[j] >= '0' && query[j] <= '9' {
+				num = num*10 + int(query[j]-'0')
+				j++
+			}
+			if num >= 1 && num <= len(args) {
+				b.WriteString(formatPreviewArg(args[num-1]))
+				i = j - 1
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func FetchHistory(days, months, years int, file string) error {

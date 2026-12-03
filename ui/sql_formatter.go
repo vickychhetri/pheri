@@ -152,6 +152,19 @@ func tokenizeSQL(input string) []sqlToken {
 			continue
 		}
 
+		// PostgreSQL dollar-quoted string ($$...$$ or $tag$...$tag$)
+		if tag, ok := matchDollarQuoteTag(input, i); ok {
+			start := i
+			i += len(tag)
+			if endRel := strings.Index(input[i:], tag); endRel >= 0 {
+				i += endRel + len(tag)
+			} else {
+				i = n
+			}
+			tokens = append(tokens, sqlToken{kind: sqlTokString, raw: input[start:i]})
+			continue
+		}
+
 		// Punctuation
 		if c == '(' || c == ')' || c == ',' || c == ';' || c == '.' {
 			tokens = append(tokens, sqlToken{kind: sqlTokPunct, raw: input[i : i+1]})
@@ -159,15 +172,16 @@ func tokenizeSQL(input string) []sqlToken {
 			continue
 		}
 
-		// Two/three-char operators
+		// Three-char operators
 		if i+2 < n && input[i:i+3] == "->>" {
 			tokens = append(tokens, sqlToken{kind: sqlTokOperator, raw: "->>"})
 			i += 3
 			continue
 		}
+		// Two-char operators (including PostgreSQL :: cast and JSONB operators)
 		if i+1 < n {
 			two := input[i : i+2]
-			if two == "<>" || two == "!=" || two == "<=" || two == ">=" || two == ":=" || two == "->" || two == "||" || two == "&&" || two == "<<" || two == ">>" {
+			if two == "::" || two == "<>" || two == "!=" || two == "<=" || two == ">=" || two == ":=" || two == "->" || two == "||" || two == "&&" || two == "<<" || two == ">>" || two == "@>" || two == "<@" || two == "?|" || two == "?&" {
 				tokens = append(tokens, sqlToken{kind: sqlTokOperator, raw: two})
 				i += 2
 				continue
@@ -764,6 +778,12 @@ func (f *sqlFormatter) format() string {
 
 		// 3. Operators
 		if tok.kind == sqlTokOperator {
+			if tok.raw == "::" {
+				f.emitRaw("::", sqlTokOperator, "")
+				f.unaryPending = true
+				i++
+				continue
+			}
 			if tok.raw == "*" && (f.lastRaw == "(" || f.lastRaw == ".") {
 				f.emitRaw("*", sqlTokOperator, "")
 				i++

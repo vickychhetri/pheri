@@ -3,6 +3,7 @@ package ui
 import (
 	"database/sql/driver"
 	"errors"
+	"mysql-tui/dbs"
 	"strings"
 	"testing"
 )
@@ -74,3 +75,86 @@ func TestGetExplainQueryOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildExplainSubQueries(t *testing.T) {
+	p, tr, an, js := buildExplainSubQueries(dbs.EnginePostgres, "SELECT * FROM users")
+	if p != "EXPLAIN (FORMAT JSON) SELECT * FROM users" ||
+		tr != "EXPLAIN (VERBOSE) SELECT * FROM users" ||
+		an != "EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM users" ||
+		js != "EXPLAIN (FORMAT JSON) SELECT * FROM users" {
+		t.Errorf("Postgres subqueries mismatch: p=%q tr=%q an=%q js=%q", p, tr, an, js)
+	}
+
+	mp, mtr, man, mjs := buildExplainSubQueries(dbs.EngineMySQL, "SELECT * FROM users")
+	if mp != "EXPLAIN SELECT * FROM users" ||
+		mtr != "EXPLAIN FORMAT=TREE SELECT * FROM users" ||
+		man != "EXPLAIN ANALYZE SELECT * FROM users" ||
+		mjs != "EXPLAIN FORMAT=JSON SELECT * FROM users" {
+		t.Errorf("MySQL subqueries mismatch: p=%q tr=%q an=%q js=%q", mp, mtr, man, mjs)
+	}
+}
+
+func TestParsePostgresExplainJSON(t *testing.T) {
+	payload := `[{
+		"Plan": {
+			"Node Type": "Sort",
+			"Startup Cost": 1200.50,
+			"Total Cost": 1450.25,
+			"Plan Rows": 2500,
+			"Sort Method": "external merge",
+			"Sort Space Type": "Disk",
+			"Temp Written Blocks": 42,
+			"Plans": [{
+				"Node Type": "Hash Join",
+				"Startup Cost": 50.0,
+				"Total Cost": 800.0,
+				"Plan Rows": 2500,
+				"Plans": [
+					{
+						"Node Type": "Seq Scan",
+						"Schema": "public",
+						"Relation Name": "orders",
+						"Startup Cost": 0.0,
+						"Total Cost": 500.0,
+						"Plan Rows": 5000,
+						"Actual Total Time": 12.34,
+						"Actual Rows": 4980
+					},
+					{
+						"Node Type": "Index Scan",
+						"Schema": "public",
+						"Relation Name": "customers",
+						"Index Name": "customers_pkey",
+						"Startup Cost": 0.29,
+						"Total Cost": 120.0,
+						"Plan Rows": 100
+					}
+				]
+			}]
+		}
+	}]`
+
+	sum, err := parsePostgresExplainJSON(payload)
+	if err != nil {
+		t.Fatalf("parsePostgresExplainJSON failed: %v", err)
+	}
+	if len(sum.Rows) != 4 {
+		t.Fatalf("expected 4 flattened plan nodes, got %d", len(sum.Rows))
+	}
+	if !sum.HasLargeSeqScan {
+		t.Errorf("expected HasLargeSeqScan to be true for 5000-row Seq Scan")
+	}
+	if !sum.HasDiskSpill || !sum.HasHighCostSort {
+		t.Errorf("expected HasDiskSpill=true and HasHighCostSort=true, got %v / %v", sum.HasDiskSpill, sum.HasHighCostSort)
+	}
+	if len(sum.UsedIndexes) != 1 || sum.UsedIndexes[0] != "customers_pkey" {
+		t.Errorf("UsedIndexes = %v, want [customers_pkey]", sum.UsedIndexes)
+	}
+	if len(sum.ScannedTables) != 2 || sum.ScannedTables[0] != "public.orders" {
+		t.Errorf("ScannedTables = %v", sum.ScannedTables)
+	}
+	if sum.TotalPlanRows != 5100 {
+		t.Errorf("TotalPlanRows = %d, want 5100", sum.TotalPlanRows)
+	}
+}
+

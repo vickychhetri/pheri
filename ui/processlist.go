@@ -4,6 +4,7 @@ package ui
 import (
 	"database/sql"
 	"fmt"
+	"mysql-tui/dbs"
 	"mysql-tui/util"
 	"strconv"
 	"strings"
@@ -22,6 +23,75 @@ type ProcessItem struct {
 	Time    string
 	State   string
 	Info    string
+}
+
+func isProcessActive(cmd string) bool {
+	return strings.EqualFold(cmd, "Query") || strings.EqualFold(cmd, "active")
+}
+
+func isProcessIdle(cmd string) bool {
+	return strings.EqualFold(cmd, "Sleep") || strings.EqualFold(cmd, "idle")
+}
+
+func loadProcessListData(db *sql.DB) ([]ProcessItem, error) {
+	query := "SHOW FULL PROCESSLIST"
+	if activeEngine() == dbs.EnginePostgres {
+		query = `
+		SELECT
+			pid::text,
+			COALESCE(usename, ''),
+			COALESCE(host(client_addr), 'local'),
+			COALESCE(datname, ''),
+			COALESCE(state, COALESCE(backend_type, '')),
+			COALESCE(GREATEST(EXTRACT(EPOCH FROM (now() - COALESCE(query_start, state_change, backend_start)))::int, 0), 0)::text,
+			COALESCE(CASE WHEN wait_event IS NOT NULL THEN COALESCE(wait_event_type, '') || ':' || wait_event ELSE '' END, ''),
+			COALESCE(query, '')
+		FROM pg_catalog.pg_stat_activity
+		WHERE pid <> pg_backend_pid()
+		ORDER BY (state = 'active') DESC, query_start ASC NULLS LAST, pid`
+	}
+
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []ProcessItem
+	for rows.Next() {
+		var id, user, host, dbName, command, timeVal, state, info sql.NullString
+		if err := rows.Scan(&id, &user, &host, &dbName, &command, &timeVal, &state, &info); err == nil {
+			items = append(items, ProcessItem{
+				ID:      id.String,
+				User:    user.String,
+				Host:    host.String,
+				DB:      dbName.String,
+				Command: command.String,
+				Time:    timeVal.String,
+				State:   state.String,
+				Info:    info.String,
+			})
+		}
+	}
+	return items, nil
+}
+
+func buildTerminateProcessSQL(eng dbs.Engine, procID string, killQueryOnly bool) (string, []interface{}, error) {
+	idTrim := strings.TrimSpace(procID)
+	pid, err := strconv.ParseInt(idTrim, 10, 64)
+	if err != nil || pid <= 0 {
+		return "", nil, fmt.Errorf("invalid process ID %q", procID)
+	}
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		if killQueryOnly {
+			return "SELECT pg_catalog.pg_cancel_backend($1)", []interface{}{pid}, nil
+		}
+		return "SELECT pg_catalog.pg_terminate_backend($1)", []interface{}{pid}, nil
+	}
+	if killQueryOnly {
+		return fmt.Sprintf("KILL QUERY %d", pid), nil, nil
+	}
+	return fmt.Sprintf("KILL %d", pid), nil, nil
 }
 
 func ShowProcessListModal(app *tview.Application, db *sql.DB) {
@@ -45,7 +115,11 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 		SetBorders(true).
 		SetSelectable(true, false)
 	StyleTable(table)
-	StyleBox(table.Box, "MySQL Live Process Manager (SHOW FULL PROCESSLIST)", true)
+	boxTitle := "MySQL Live Process Manager (SHOW FULL PROCESSLIST)"
+	if activeEngine() == dbs.EnginePostgres {
+		boxTitle = "PostgreSQL Live Process Manager (pg_stat_activity)"
+	}
+	StyleBox(table.Box, boxTitle, true)
 
 	headerStyle := tcell.StyleDefault.
 		Foreground(CurrentTheme.HeaderFg).
@@ -74,9 +148,11 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 			if tVal > maxTime {
 				maxTime = tVal
 			}
-			if strings.EqualFold(proc.Command, "Query") {
+			activeProc := isProcessActive(proc.Command)
+			idleProc := isProcessIdle(proc.Command)
+			if activeProc {
 				activeCount++
-			} else if strings.EqualFold(proc.Command, "Sleep") {
+			} else if idleProc {
 				sleepCount++
 			}
 
@@ -107,13 +183,13 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 
 			// Color-coding based on execution time and command
 			rowStyle := tcell.StyleDefault.Foreground(tcell.ColorWhite)
-			if tVal > 5 && strings.EqualFold(proc.Command, "Query") {
+			if tVal > 5 && activeProc {
 				rowStyle = rowStyle.Foreground(tcell.ColorRed).Bold(true)
-			} else if tVal > 2 && strings.EqualFold(proc.Command, "Query") {
+			} else if tVal > 2 && activeProc {
 				rowStyle = rowStyle.Foreground(tcell.ColorYellow).Bold(true)
-			} else if strings.EqualFold(proc.Command, "Query") {
+			} else if activeProc {
 				rowStyle = rowStyle.Foreground(tcell.ColorGreen).Bold(true)
-			} else if strings.EqualFold(proc.Command, "Sleep") {
+			} else if idleProc {
 				rowStyle = rowStyle.Foreground(tcell.ColorGray)
 			}
 
@@ -149,29 +225,12 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 	}
 
 	loadProcesses := func() {
-		rows, err := db.Query("SHOW FULL PROCESSLIST")
+		items, err := loadProcessListData(db)
 		if err != nil {
 			showErrorModal(app, mainFlex, "Failed to fetch processlist: "+err.Error())
 			return
 		}
-		defer rows.Close()
-
-		allProcesses = nil
-		for rows.Next() {
-			var id, user, host, dbName, command, timeVal, state, info sql.NullString
-			if err := rows.Scan(&id, &user, &host, &dbName, &command, &timeVal, &state, &info); err == nil {
-				allProcesses = append(allProcesses, ProcessItem{
-					ID:      id.String,
-					User:    user.String,
-					Host:    host.String,
-					DB:      dbName.String,
-					Command: command.String,
-					Time:    timeVal.String,
-					State:   state.String,
-					Info:    info.String,
-				})
-			}
-		}
+		allProcesses = items
 		renderTable()
 	}
 
@@ -184,11 +243,16 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 		SetBackgroundColor(tcell.ColorBlack)
 
 	killProcess := func(procID string, killQueryOnly bool) {
-		cmd := "KILL " + procID
-		if killQueryOnly {
-			cmd = "KILL QUERY " + procID
+		cmd, args, err := buildTerminateProcessSQL(activeEngine(), procID, killQueryOnly)
+		if err != nil {
+			showErrorModal(app, mainFlex, err.Error())
+			return
 		}
-		_, err := db.Exec(cmd)
+		if len(args) > 0 {
+			_, err = db.Exec(cmd, args...)
+		} else {
+			_, err = db.Exec(cmd)
+		}
 		if err != nil {
 			showErrorModal(app, mainFlex, fmt.Sprintf("Failed to kill process %s: %s", procID, err.Error()))
 			return
@@ -308,8 +372,8 @@ func ShowProcessListModal(app *tview.Application, db *sql.DB) {
 				procID := strings.TrimSpace(table.GetCell(r, 0).Text)
 				if procID != "" && procID != "ID" {
 					modal := tview.NewModal().
-						SetText(fmt.Sprintf("[yellow::b]Kill MySQL Connection / Query\n\n[white]Target Thread ID: [cyan]%s\nSelect action:", procID)).
-						AddButtons([]string{"[red]Kill Connection", "[yellow]Kill Query Only", "[white]Cancel"}).
+						SetText(fmt.Sprintf("[yellow::b]Kill %s Connection / Query\n\n[white]Target Process ID: [cyan]%s\nSelect action:", activeEngine().DisplayName(), procID)).
+						AddButtons([]string{"[red]Kill Connection", "[yellow]Cancel Query Only", "[white]Cancel"}).
 						SetBackgroundColor(CurrentTheme.SurfaceBg).
 						SetButtonBackgroundColor(CurrentTheme.SelectedBg).
 						SetDoneFunc(func(buttonIndex int, buttonLabel string) {

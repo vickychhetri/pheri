@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
 	"mysql-tui/util"
 	"strings"
@@ -18,16 +19,24 @@ import (
 // When all primary key columns (pkCols) are present in the visible grid, it matches on those PK columns.
 // Otherwise, it safely falls back to matching all visible columns in the row (handling NULLs via IS NULL).
 func BuildRowWhereClause(table *tview.Table, row int, pkCols []string) (string, []interface{}, error) {
+	whereSQL, args, _, err := buildRowWhereClauseWithMeta(table, row, pkCols, activeEngine(), 1)
+	return whereSQL, args, err
+}
+
+func buildRowWhereClauseWithMeta(table *tview.Table, row int, pkCols []string, eng dbs.Engine, startArgIdx int) (string, []interface{}, bool, error) {
 	if table == nil {
-		return "", nil, fmt.Errorf("table is nil")
+		return "", nil, false, fmt.Errorf("table is nil")
 	}
 	if row <= 0 || row >= table.GetRowCount() {
-		return "", nil, fmt.Errorf("invalid target row %d", row)
+		return "", nil, false, fmt.Errorf("invalid target row %d", row)
 	}
 
 	colCount := table.GetColumnCount()
 	if colCount == 0 {
-		return "", nil, fmt.Errorf("table has no columns")
+		return "", nil, false, fmt.Errorf("table has no columns")
+	}
+	if startArgIdx < 1 {
+		startArgIdx = 1
 	}
 
 	// 1. Try Primary Key matching when all PK columns are present in the grid
@@ -35,6 +44,7 @@ func BuildRowWhereClause(table *tview.Table, row int, pkCols []string) (string, 
 		var pkClauses []string
 		var pkArgs []interface{}
 		matchedCount := 0
+		argPos := startArgIdx
 
 		for _, pkCol := range pkCols {
 			trimmedPK := strings.TrimSpace(pkCol)
@@ -46,10 +56,11 @@ func BuildRowWhereClause(table *tview.Table, row int, pkCols []string) (string, 
 				if strings.EqualFold(colHeader, trimmedPK) {
 					pkGC := GetGridCellFromTableCell(table.GetCell(row, colIdx), trimmedPK)
 					if pkGC.IsNull() {
-						pkClauses = append(pkClauses, fmt.Sprintf("%s IS NULL", util.QuoteIdentifier(trimmedPK)))
+						pkClauses = append(pkClauses, fmt.Sprintf("%s IS NULL", eng.QuoteIdentifier(trimmedPK)))
 					} else {
-						pkClauses = append(pkClauses, fmt.Sprintf("%s = ?", util.QuoteIdentifier(trimmedPK)))
+						pkClauses = append(pkClauses, fmt.Sprintf("%s = %s", eng.QuoteIdentifier(trimmedPK), eng.Placeholder(argPos)))
 						pkArgs = append(pkArgs, pkGC.Value())
+						argPos++
 					}
 					matchedCount++
 					break
@@ -58,13 +69,14 @@ func BuildRowWhereClause(table *tview.Table, row int, pkCols []string) (string, 
 		}
 
 		if matchedCount == len(pkCols) && len(pkClauses) > 0 {
-			return strings.Join(pkClauses, " AND "), pkArgs, nil
+			return strings.Join(pkClauses, " AND "), pkArgs, true, nil
 		}
 	}
 
 	// 2. Fallback: match all visible columns for keyless tables or partial projections
 	var allClauses []string
 	var allArgs []interface{}
+	argPos := startArgIdx
 	for colIdx := 0; colIdx < colCount; colIdx++ {
 		colHeader := getHeaderColumnName(table.GetCell(0, colIdx))
 		if colHeader == "" {
@@ -72,37 +84,43 @@ func BuildRowWhereClause(table *tview.Table, row int, pkCols []string) (string, 
 		}
 		rowGC := GetGridCellFromTableCell(table.GetCell(row, colIdx), colHeader)
 		if rowGC.IsNull() {
-			allClauses = append(allClauses, fmt.Sprintf("%s IS NULL", util.QuoteIdentifier(colHeader)))
+			allClauses = append(allClauses, fmt.Sprintf("%s IS NULL", eng.QuoteIdentifier(colHeader)))
 		} else {
-			allClauses = append(allClauses, fmt.Sprintf("%s = ?", util.QuoteIdentifier(colHeader)))
+			allClauses = append(allClauses, fmt.Sprintf("%s = %s", eng.QuoteIdentifier(colHeader), eng.Placeholder(argPos)))
 			allArgs = append(allArgs, rowGC.Value())
+			argPos++
 		}
 	}
 
 	if len(allClauses) == 0 {
-		return "", nil, fmt.Errorf("unable to identify columns for WHERE condition")
+		return "", nil, false, fmt.Errorf("unable to identify columns for WHERE condition")
 	}
-	return strings.Join(allClauses, " AND "), allArgs, nil
+	return strings.Join(allClauses, " AND "), allArgs, false, nil
 }
 
-// BuildParameterizedDeleteQuery builds a targeted DELETE FROM ... WHERE ... LIMIT 1 statement,
+// BuildParameterizedDeleteQuery builds a targeted DELETE FROM ... WHERE ... statement,
 // argument slice, and human-readable preview SQL string.
 func BuildParameterizedDeleteQuery(dbName, tableName string, table *tview.Table, row int, pkCols []string) (string, []interface{}, string, error) {
 	if tableName == "" {
 		return "", nil, "", fmt.Errorf("table name is required")
 	}
 
-	whereClause, args, err := BuildRowWhereClause(table, row, pkCols)
+	eng := activeEngine()
+	whereClause, args, usedPK, err := buildRowWhereClauseWithMeta(table, row, pkCols, eng, 1)
 	if err != nil {
 		return "", nil, "", err
 	}
 
-	targetTable := util.QuoteIdentifier(tableName)
-	if dbName != "" {
-		targetTable = fmt.Sprintf("%s.%s", util.QuoteIdentifier(dbName), util.QuoteIdentifier(tableName))
-	}
+	targetTable := quoteActiveTable(dbName, activeGridSchema, tableName)
 
-	deleteQuery := fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT 1", targetTable, whereClause)
+	var deleteQuery string
+	if eng.SupportsLimitInDML() {
+		deleteQuery = fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT 1", targetTable, whereClause)
+	} else if usedPK {
+		deleteQuery = fmt.Sprintf("DELETE FROM %s WHERE %s", targetTable, whereClause)
+	} else {
+		deleteQuery = fmt.Sprintf("DELETE FROM %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)", targetTable, targetTable, whereClause)
+	}
 	previewSQL := phhistory.ReplacePlaceholders(deleteQuery, args...)
 	return deleteQuery, args, previewSQL, nil
 }

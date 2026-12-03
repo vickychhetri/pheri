@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"mysql-tui/dbs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rivo/tview"
 )
@@ -159,3 +161,74 @@ func TestShowItemSelectorNonCrashing(t *testing.T) {
 
 	showItemSelector(app, nil, "sakila", items)
 }
+
+func TestPostgresExportAndImportHelpers(t *testing.T) {
+	// 1. Headers & footers
+	pgHdr := dumpScriptHeader(dbs.EnginePostgres, "appdb", "Export Dump")
+	if !strings.Contains(pgHdr, "BEGIN;") || strings.Contains(pgHdr, "FOREIGN_KEY_CHECKS") {
+		t.Errorf("unexpected Postgres dump header:\n%s", pgHdr)
+	}
+	if got := dumpScriptFooter(dbs.EnginePostgres); got != "COMMIT;\n" {
+		t.Errorf("Postgres footer = %q", got)
+	}
+
+	myHdr := dumpScriptHeader(dbs.EngineMySQL, "appdb", "Export Dump")
+	if !strings.Contains(myHdr, "SET FOREIGN_KEY_CHECKS=0;") {
+		t.Errorf("unexpected MySQL dump header:\n%s", myHdr)
+	}
+
+	// 2. Cell literal formatting
+	ts := time.Date(2026, 5, 1, 8, 30, 0, 0, time.UTC)
+	uuidVal := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	if got := formatExportCellLiteral(dbs.EnginePostgres, true); got != "TRUE" {
+		t.Errorf("pg bool = %q, want TRUE", got)
+	}
+	if got := formatExportCellLiteral(dbs.EngineMySQL, true); got != "1" {
+		t.Errorf("mysql bool = %q, want 1", got)
+	}
+	if got := formatExportCellLiteral(dbs.EnginePostgres, []byte{0x00, 0x01, 0xff}); got != `'\x0001ff'::bytea` {
+		t.Errorf("pg binary = %q", got)
+	}
+	if got := formatExportCellLiteral(dbs.EngineMySQL, []byte{0x00, 0x01, 0xff}); got != "0x0001ff" {
+		t.Errorf("mysql binary = %q", got)
+	}
+	if got := formatExportCellLiteral(dbs.EnginePostgres, "O'Reilly"); got != "'O''Reilly'" {
+		t.Errorf("pg string = %q", got)
+	}
+	if got := formatExportCellLiteral(dbs.EnginePostgres, ts); got != "'2026-05-01 08:30:00'" {
+		t.Errorf("pg time = %q", got)
+	}
+	if got := formatExportCellLiteral(dbs.EnginePostgres, uuidVal); got != "'01020304-0506-0708-090a-0b0c0d0e0f10'" {
+		t.Errorf("pg uuid = %q", got)
+	}
+
+	// 3. Schema-qualified target & matview filter
+	mv := ExportItem{Schema: "analytics", Name: "daily_kpis", Type: "MATVIEW", Selected: true}
+	if got := exportObjectTarget(dbs.EnginePostgres, "appdb", mv); got != `"analytics"."daily_kpis"` {
+		t.Errorf("exportObjectTarget = %q", got)
+	}
+	filtered := filterExportItems([]ExportItem{mv, {Schema: "public", Name: "users", Type: "TABLE"}}, "matview:daily")
+	if len(filtered) != 1 || filtered[0] != 0 {
+		t.Errorf("matview filter mismatch: %v", filtered)
+	}
+
+	// 4. Import statement filtering & dollar-quoted split
+	if !shouldSkipImportStatement(dbs.EnginePostgres, "SET FOREIGN_KEY_CHECKS=0") {
+		t.Errorf("expected MySQL SET FOREIGN_KEY_CHECKS to be skipped on Postgres")
+	}
+	if !shouldSkipImportStatement(dbs.EnginePostgres, "DELIMITER $$") {
+		t.Errorf("expected DELIMITER to be skipped on Postgres")
+	}
+	if shouldSkipImportStatement(dbs.EnginePostgres, `INSERT INTO "public"."t" VALUES (1)`) {
+		t.Errorf("expected Postgres INSERT not to be skipped")
+	}
+	if shouldSkipImportStatement(dbs.EngineMySQL, "SET FOREIGN_KEY_CHECKS=0") {
+		t.Errorf("expected SET FOREIGN_KEY_CHECKS to execute on MySQL")
+	}
+
+	stmts := splitSQLStatements("DO $$ BEGIN PERFORM 1; END $$; INSERT INTO \"public\".\"t\" VALUES ('ok');")
+	if len(stmts) != 2 || !strings.Contains(stmts[0], "PERFORM 1;") {
+		t.Errorf("splitSQLStatements dollar quote mismatch: %#v", stmts)
+	}
+}
+

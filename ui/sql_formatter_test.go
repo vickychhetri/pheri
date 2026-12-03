@@ -172,3 +172,23 @@ func TestFormatSQLQuery_PreservesLiteralsIdentifiersCommentsAndIdempotence(t *te
 		t.Errorf("formatter is not idempotent:\nfirst:\n%s\nsecond:\n%s", got, secondPass)
 	}
 }
+
+func TestFormatSQLQuery_PostgresCastsOperatorsAndDollarQuotes(t *testing.T) {
+	raw := `select id::text, payload::jsonb, $tag$select from where;$tag$ as body from events where tags @> '["pg"]'::jsonb and owner_id = $1;`
+	got := FormatSQLQuery(raw)
+	for _, wantSub := range []string{
+		"id::text",
+		"payload::jsonb",
+		"$tag$select from where;$tag$",
+		`tags @> '["pg"]'::jsonb`,
+		"owner_id = $1",
+	} {
+		if !strings.Contains(got, wantSub) {
+			t.Errorf("expected formatted SQL to contain %q, got:\n%s", wantSub, got)
+		}
+	}
+	if second := FormatSQLQuery(got); second != got {
+		t.Errorf("Postgres format not idempotent:\nfirst:\n%s\nsecond:\n%s", got, second)
+	}
+}
+

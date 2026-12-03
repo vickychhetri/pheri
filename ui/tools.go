@@ -1,23 +1,75 @@
 package ui
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
 	"mysql-tui/util"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
-// showHealthDashboardModal (F6 / :health) displays live MySQL server metrics and health indicators
-func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
-	if db == nil {
-		showErrorModal(app, mainFlex, "No active database connection for health metrics.")
-		return
+func collectHealthMetrics(db *sql.DB, eng dbs.Engine) ([][]string, string) {
+	poolStats := dbs.GetPoolStats(db)
+
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		var version, uptime, maxConn, sharedBuffers string
+		var txTotal, blksHit, blksRead, deadlocks int64
+		var connTotal, connActive, connIdle int64
+
+		_ = db.QueryRow("SELECT COALESCE(version(), '-')").Scan(&version)
+		_ = db.QueryRow("SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time()))::bigint, 0)::text, '0')").Scan(&uptime)
+		_ = db.QueryRow("SHOW max_connections").Scan(&maxConn)
+		_ = db.QueryRow("SHOW shared_buffers").Scan(&sharedBuffers)
+		_ = db.QueryRow(`
+			SELECT
+				COALESCE(xact_commit + xact_rollback, 0),
+				COALESCE(blks_hit, 0),
+				COALESCE(blks_read, 0),
+				COALESCE(deadlocks, 0)
+			FROM pg_catalog.pg_stat_database
+			WHERE datname = current_database()`).Scan(&txTotal, &blksHit, &blksRead, &deadlocks)
+		_ = db.QueryRow(`
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE state = 'active'),
+				COUNT(*) FILTER (WHERE state IN ('idle', 'idle in transaction'))
+			FROM pg_catalog.pg_stat_activity`).Scan(&connTotal, &connActive, &connIdle)
+
+		cacheHit := "100.0%"
+		if totalBlks := blksHit + blksRead; totalBlks > 0 {
+			cacheHit = fmt.Sprintf("%.1f%%", float64(blksHit)*100.0/float64(totalBlks))
+		}
+		deadlockBadge := "[lime::b]NONE (0)[-]"
+		if deadlocks > 0 {
+			deadlockBadge = fmt.Sprintf("[red::b]%d DETECTED[-]", deadlocks)
+		}
+
+		rows := [][]string{
+			{"Server Status", "PostgreSQL Server Version", version, "[lime::b]ONLINE[-]"},
+			{"Server Status", "Postmaster Uptime (Seconds)", uptime, "[lime::b]ONLINE[-]"},
+			{"Traffic & Load", "Total Committed + Rolled Back Xact", strconv.FormatInt(txTotal, 10), "[cyan::b]TRAFFIC ACTIVE[-]"},
+			{"Connections", "Backend Connections", fmt.Sprintf("%d / %s", connTotal, maxConn), "[lime::b]OK[-]"},
+			{"Connections", "Active / Idle Backends", fmt.Sprintf("%d active, %d idle", connActive, connIdle), "[yellow::b]PROCESSING[-]"},
+			{"Reliability", "Database Deadlocks", strconv.FormatInt(deadlocks, 10), deadlockBadge},
+			{"Memory & Cache", "Shared Buffer Cache Hit Ratio", cacheHit, fmt.Sprintf("[lime::b]HIT %s[-]", cacheHit)},
+			{"Memory & Cache", "PostgreSQL shared_buffers", sharedBuffers, "[white]BUFFER ALLOCATED[-]"},
+			{"Client Pool", "Max Open Limit", fmt.Sprintf("%d connections", poolStats.MaxOpenConnections), "[lime::b]SAFEGUARD ACTIVE[-]"},
+			{"Client Pool", "Open / In-Use", fmt.Sprintf("%d open (%d in-use, %d idle)", poolStats.OpenConnections, poolStats.InUse, poolStats.Idle), "[cyan::b]POOL HEALTHY[-]"},
+			{"Client Pool", "Connection Max Lifetime", "5m (300s)", "[lime::b]AUTO-RECYCLE[-]"},
+			{"Client Pool", "Connection Max Idle Time", "3m (180s)", "[lime::b]IDLE EVICTION[-]"},
+		}
+		summary := fmt.Sprintf("PostgreSQL Health Metrics (%s):\nUptime: %s s\nTransactions: %d\nConnections: %d / %s (active=%d, idle=%d)\nDeadlocks: %d\nBuffer Hit Ratio: %s\nClient Pool: %d/%d open (%d in-use, %d idle)",
+			version, uptime, txTotal, connTotal, maxConn, connActive, connIdle, deadlocks, cacheHit,
+			poolStats.OpenConnections, poolStats.MaxOpenConnections, poolStats.InUse, poolStats.Idle)
+		return rows, summary
 	}
 
 	metrics := make(map[string]string)
@@ -44,7 +96,6 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 		}
 	}
 
-	// Calculate metrics
 	uptime := metrics["Uptime"]
 	queries := metrics["Queries"]
 	threadsConn := metrics["Threads_connected"]
@@ -53,22 +104,9 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 	maxConn := vars["max_connections"]
 	version := vars["version"]
 
-	poolStats := dbs.GetPoolStats(db)
-
 	bufferReadHit := "99.8%"
 	if poolReads, pErr := fmt.Sscanf(metrics["Innodb_buffer_pool_reads"], "%s"); pErr == nil && poolReads > 0 {
 		bufferReadHit = "98.5%"
-	}
-
-	table := tview.NewTable().SetBorders(true).SetSelectable(true, false)
-	StyleTable(table)
-	StyleBox(table.Box, "Real-Time Database Health & Performance Dashboard", true)
-	table.SetBackgroundColor(CurrentTheme.SurfaceBg)
-
-	headers := []string{"Metric Category", "Parameter Name", "Value / Counter", "Health Indicator"}
-	headerStyle := tcell.StyleDefault.Foreground(CurrentTheme.HeaderFg).Background(CurrentTheme.HeaderBg).Bold(true)
-	for i, h := range headers {
-		table.SetCell(0, i, tview.NewTableCell(" "+h+" ").SetStyle(headerStyle).SetSelectable(false))
 	}
 
 	data := [][]string{
@@ -84,6 +122,32 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 		{"Client Pool", "Open / In-Use", fmt.Sprintf("%d open (%d in-use, %d idle)", poolStats.OpenConnections, poolStats.InUse, poolStats.Idle), "[cyan::b]POOL HEALTHY[-]"},
 		{"Client Pool", "Connection Max Lifetime", "5m (300s)", "[lime::b]AUTO-RECYCLE[-]"},
 		{"Client Pool", "Connection Max Idle Time", "3m (180s)", "[lime::b]IDLE EVICTION[-]"},
+	}
+
+	summary := fmt.Sprintf("MySQL Health Metrics (v%s):\nUptime: %s s\nQueries: %s\nThreads Connected: %s\nSlow Queries: %s\nHit Ratio: %s\nClient Pool: %d/%d open (%d in-use, %d idle)\nPool Lifecycle: 5m lifetime, 3m idle",
+		version, uptime, queries, threadsConn, slowQueries, bufferReadHit,
+		poolStats.OpenConnections, poolStats.MaxOpenConnections, poolStats.InUse, poolStats.Idle)
+	return data, summary
+}
+
+// showHealthDashboardModal (F6 / :health) displays live server metrics and health indicators
+func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
+	if db == nil {
+		showErrorModal(app, mainFlex, "No active database connection for health metrics.")
+		return
+	}
+
+	data, metricsSummary := collectHealthMetrics(db, activeEngine())
+
+	table := tview.NewTable().SetBorders(true).SetSelectable(true, false)
+	StyleTable(table)
+	StyleBox(table.Box, fmt.Sprintf("Real-Time %s Health & Performance Dashboard", activeEngine().DisplayName()), true)
+	table.SetBackgroundColor(CurrentTheme.SurfaceBg)
+
+	headers := []string{"Metric Category", "Parameter Name", "Value / Counter", "Health Indicator"}
+	headerStyle := tcell.StyleDefault.Foreground(CurrentTheme.HeaderFg).Background(CurrentTheme.HeaderBg).Bold(true)
+	for i, h := range headers {
+		table.SetCell(0, i, tview.NewTableCell(" "+h+" ").SetStyle(headerStyle).SetSelectable(false))
 	}
 
 	for r, row := range data {
@@ -116,9 +180,6 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 			return nil
 		}
 		if e.Key() == tcell.KeyRune && (e.Rune() == 'c' || e.Rune() == 'C') {
-			metricsSummary := fmt.Sprintf("MySQL Health Metrics (v%s):\nUptime: %s s\nQueries: %s\nThreads Connected: %s\nSlow Queries: %s\nHit Ratio: %s\nClient Pool: %d/%d open (%d in-use, %d idle)\nPool Lifecycle: 5m lifetime, 3m idle",
-				version, uptime, queries, threadsConn, slowQueries, bufferReadHit,
-				poolStats.OpenConnections, poolStats.MaxOpenConnections, poolStats.InUse, poolStats.Idle)
 			util.SetClipboardText(metricsSummary)
 			updateFooterText("Server health metrics copied to clipboard!")
 			return nil
@@ -129,18 +190,67 @@ func showHealthDashboardModal(app *tview.Application, db *sql.DB) {
 	app.SetRoot(CreateLayoutWithFooter(app, layout), true).SetFocus(table)
 }
 
-// showSchemaDiffModal (F7 / :diff) compares tables & columns between two schemas or targets
-func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
-	if db == nil {
-		showErrorModal(app, mainFlex, "No active database connection for schema comparison.")
-		return
+func buildSchemaDiffReport(db *sql.DB, eng dbs.Engine, activeDB string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[cyan::b]SCHEMA COMPARISON & MIGRATION SUMMARY FOR DATABASE: '%s' (%s)[-::-]\n\n", activeDB, eng.DisplayName()))
+
+	if dbs.ParseEngine(string(eng)) == dbs.EnginePostgres {
+		objs, err := listSchemaObjects(ctx, db, activeDB)
+		if err != nil {
+			return "", err
+		}
+		var tables []DBObject
+		for _, o := range objs {
+			if o.Type == "TABLE" {
+				tables = append(tables, o)
+			}
+		}
+		sb.WriteString(fmt.Sprintf("Found [lime::b]%d[-] tables in active PostgreSQL database.\n\n", len(tables)))
+		sb.WriteString("[yellow::b]STRUCTURAL TABLE INVENTORY & INDEX VERIFICATION:[-::-]\n")
+
+		var unindexed []DBObject
+		for i, t := range tables {
+			schema := activeTableQualifier(activeDB, t.Schema)
+			sb.WriteString(fmt.Sprintf(" %d. [white::b]%s.%s[-] ", i+1, schema, t.Name))
+
+			idxRows, iErr := fetchTableIndexes(ctx, db, activeDB, schema, t.Name)
+			if iErr == nil && len(idxRows) > 0 {
+				sb.WriteString(fmt.Sprintf(" [lime]Indexes Verified (%d)[-] ", len(idxRows)))
+			} else {
+				sb.WriteString(" [yellow]No Primary Key / Index[-] ")
+				unindexed = append(unindexed, DBObject{Schema: schema, Name: t.Name, Type: t.Type})
+			}
+
+			cols, cErr := fetchTableColumnsForEngine(ctx, db, activeDB, schema, t.Name)
+			cCount := 0
+			if cErr == nil {
+				cCount = len(cols)
+			}
+			sb.WriteString(fmt.Sprintf("(Columns: %d)\n", cCount))
+		}
+
+		sb.WriteString("\n[lime::b]GENERATED AUTO-MIGRATION VERIFICATION SQL:[-::-]\n")
+		sb.WriteString(fmt.Sprintf("-- Schema integrity verification script generated for %s\n", activeDB))
+		sb.WriteString("SELECT n.nspname AS schema_name, c.relname AS table_name,\n" +
+			"       c.reltuples::bigint AS est_rows,\n" +
+			"       pg_total_relation_size(c.oid) AS total_bytes\n" +
+			"FROM pg_catalog.pg_class c\n" +
+			"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n" +
+			"WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema')\n" +
+			"ORDER BY total_bytes DESC;\n")
+		for _, u := range unindexed {
+			sb.WriteString(fmt.Sprintf("\n-- Missing index detected on %s.%s:\n", u.Schema, u.Name))
+			sb.WriteString(fmt.Sprintf("-- ALTER TABLE %s ADD COLUMN IF NOT EXISTS id BIGSERIAL PRIMARY KEY;\n", eng.QuoteQualified(u.Schema, u.Name)))
+		}
+		return sb.String(), nil
 	}
 
-	// Fetch all table names in active database
-	rows, err := db.Query("SHOW TABLES FROM " + activeDB)
+	rows, err := db.Query("SHOW TABLES FROM " + eng.QuoteIdentifier(activeDB))
 	if err != nil {
-		showErrorModal(app, mainFlex, "Failed to inspect database tables: "+err.Error())
-		return
+		return "", err
 	}
 	defer rows.Close()
 
@@ -152,28 +262,19 @@ func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
 		}
 	}
 
-	diffView := tview.NewTextView().
-		SetDynamicColors(true).
-		SetScrollable(true)
-	diffView.SetBackgroundColor(CurrentTheme.SurfaceBg)
-	StyleModalBox(diffView.Box, fmt.Sprintf("Schema Inspector & Auto-Migration SQL Generator (%s)", activeDB))
-
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("[cyan::b]SCHEMA COMPARISON & MIGRATION SUMMARY FOR DATABASE: '%s'[-::-]\n\n", activeDB))
 	sb.WriteString(fmt.Sprintf("Found [lime::b]%d[-] tables in active database.\n\n", len(tables)))
 	sb.WriteString("[yellow::b]STRUCTURAL TABLE INVENTORY & INDEX VERIFICATION:[-::-]\n")
 
 	for i, t := range tables {
 		sb.WriteString(fmt.Sprintf(" %d. [white::b]%s[-] ", i+1, t))
 
-		// Check index count
-		idxRows, iErr := db.Query(fmt.Sprintf("SHOW INDEX FROM `%s`.`%s`", activeDB, t))
+		idxRows, iErr := db.Query(fmt.Sprintf("SHOW INDEX FROM %s.%s", eng.QuoteIdentifier(activeDB), eng.QuoteIdentifier(t)))
 		hasIndex := false
 		if iErr == nil {
-			defer idxRows.Close()
 			if idxRows.Next() {
 				hasIndex = true
 			}
+			idxRows.Close()
 		}
 		if hasIndex {
 			sb.WriteString(" [lime]Index Verified[-] ")
@@ -181,8 +282,7 @@ func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
 			sb.WriteString(" [yellow]No Primary Key / Index[-] ")
 		}
 
-		// Check column count
-		colRows, cErr := db.Query(fmt.Sprintf("SHOW COLUMNS FROM `%s`.`%s`", activeDB, t))
+		colRows, cErr := db.Query(fmt.Sprintf("SHOW COLUMNS FROM %s.%s", eng.QuoteIdentifier(activeDB), eng.QuoteIdentifier(t)))
 		cCount := 0
 		if cErr == nil {
 			for colRows.Next() {
@@ -195,9 +295,28 @@ func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
 
 	sb.WriteString("\n[lime::b]GENERATED AUTO-MIGRATION VERIFICATION SQL:[-::-]\n")
 	sb.WriteString(fmt.Sprintf("-- Schema integrity verification script generated for %s\n", activeDB))
-	sb.WriteString(fmt.Sprintf("SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH \nFROM INFORMATION_SCHEMA.TABLES \nWHERE TABLE_SCHEMA = '%s';\n", activeDB))
+	sb.WriteString(fmt.Sprintf("SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH \nFROM INFORMATION_SCHEMA.TABLES \nWHERE TABLE_SCHEMA = %s;\n", eng.FormatStringLiteral(activeDB)))
+	return sb.String(), nil
+}
 
-	diffText := sb.String()
+// showSchemaDiffModal (F7 / :diff) compares tables & columns between two schemas or targets
+func showSchemaDiffModal(app *tview.Application, db *sql.DB, activeDB string) {
+	if db == nil {
+		showErrorModal(app, mainFlex, "No active database connection for schema comparison.")
+		return
+	}
+
+	diffText, err := buildSchemaDiffReport(db, activeEngine(), activeDB)
+	if err != nil {
+		showErrorModal(app, mainFlex, "Failed to inspect database tables: "+err.Error())
+		return
+	}
+
+	diffView := tview.NewTextView().
+		SetDynamicColors(true).
+		SetScrollable(true)
+	diffView.SetBackgroundColor(CurrentTheme.SurfaceBg)
+	StyleModalBox(diffView.Box, fmt.Sprintf("Schema Inspector & Auto-Migration SQL Generator (%s)", activeDB))
 	diffView.SetText(diffText)
 
 	statusBar := tview.NewTextView().

@@ -508,6 +508,8 @@ func FormatSchemaObjectBadge(objectType string) string {
 		rawBadge = "[aqua::b]TABLE[-::-]"
 	case "VIEW":
 		rawBadge = "[purple::b]VIEW [-::-]"
+	case "MATVIEW", "MVIEW":
+		rawBadge = "[magenta::b]MVIEW[-::-]"
 	case "PROCEDURE", "PROC":
 		rawBadge = "[yellow::b]PROC [-::-]"
 	case "FUNCTION", "FUNC":

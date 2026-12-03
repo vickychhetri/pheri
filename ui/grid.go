@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+	"mysql-tui/dbs"
 	"mysql-tui/phhistory"
 	"mysql-tui/util"
 	"strings"
@@ -35,7 +36,7 @@ func GetPrimaryKeyColumns(db *sql.DB, dbName, tableName string) ([]string, error
 		return nil, nil
 	}
 
-	cacheKey := dbName + "." + tableName
+	cacheKey := string(activeEngine()) + ":" + activeTableQualifier(dbName, activeGridSchema) + "." + tableName
 	pkCacheMutex.RLock()
 	if cols, ok := pkCache[cacheKey]; ok {
 		pkCacheMutex.RUnlock()
@@ -46,25 +47,33 @@ func GetPrimaryKeyColumns(db *sql.DB, dbName, tableName string) ([]string, error
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	query := `
-	SELECT COLUMN_NAME
-	FROM INFORMATION_SCHEMA.COLUMNS
-	WHERE TABLE_SCHEMA = ?
-	  AND TABLE_NAME = ?
-	  AND COLUMN_KEY = 'PRI'
-	ORDER BY ORDINAL_POSITION
-	`
-	rows, err := db.QueryContext(ctx, query, dbName, tableName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	var cols []string
-	for rows.Next() {
-		var col string
-		if err := rows.Scan(&col); err == nil {
-			cols = append(cols, col)
+	var err error
+	if activeEngine() == dbs.EnginePostgres {
+		cols, err = fetchPrimaryKeyColumns(ctx, db, dbName, activeGridSchema, tableName)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		query := `
+		SELECT COLUMN_NAME
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = ?
+		  AND TABLE_NAME = ?
+		  AND COLUMN_KEY = 'PRI'
+		ORDER BY ORDINAL_POSITION
+		`
+		rows, qErr := db.QueryContext(ctx, query, dbName, tableName)
+		if qErr != nil {
+			return nil, qErr
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var col string
+			if err := rows.Scan(&col); err == nil {
+				cols = append(cols, col)
+			}
 		}
 	}
 
@@ -381,6 +390,7 @@ func triggerForeignKeyJump(app *tview.Application, table *tview.Table) bool {
 	sortCol, sortDir, _, _ := activeGridSort.Snapshot()
 	PushNavBreadcrumb(NavBreadcrumb{
 		DBName:        activeGridDBName,
+		SchemaName:    activeGridSchema,
 		TableName:     activeGridObject,
 		ObjectType:    activeGridObjectType,
 		Query:         activeGridQuery,
@@ -392,13 +402,18 @@ func triggerForeignKeyJump(app *tview.Application, table *tview.Table) bool {
 		SortDir:       sortDir,
 	})
 
-	targetQuery := util.BuildForeignKeyTargetQuery(ref, gc.Value())
-	targetDB := ref.ReferencedSchema
-	if targetDB == "" {
-		targetDB = activeGridDBName
+	targetQuery := util.BuildForeignKeyTargetQueryWithQuote(ref, gc.Value(), quoteIdent, formatSQLLiteral)
+	if activeEngine() == dbs.EnginePostgres {
+		if ref.ReferencedSchema != "" {
+			activeGridSchema = ref.ReferencedSchema
+		}
+	} else {
+		targetDB := ref.ReferencedSchema
+		if targetDB == "" {
+			targetDB = activeGridDBName
+		}
+		activeGridDBName = targetDB
 	}
-
-	activeGridDBName = targetDB
 	activeGridObject = ref.ReferencedTable
 	activeGridObjectType = "TABLE"
 	currentGridPage = 0
@@ -430,6 +445,7 @@ func navigateBackFromFK(app *tview.Application, table *tview.Table) bool {
 	}
 
 	activeGridDBName = crumb.DBName
+	activeGridSchema = crumb.SchemaName
 	activeGridObject = crumb.TableName
 	activeGridObjectType = crumb.ObjectType
 	currentGridPage = crumb.Page
@@ -839,21 +855,34 @@ func EnableCellEditing(app *tview.Application, table *tview.Table, db *sql.DB, d
 				}
 
 				pkCols, _ := GetPrimaryKeyColumns(db, dbName, tableName)
-				whereSQL, whereArgs, whereErr := BuildRowWhereClause(table, row, pkCols)
+				whereSQL, whereArgs, usedPK, whereErr := buildRowWhereClauseWithMeta(table, row, pkCols, activeEngine(), 2)
 				if whereErr != nil {
 					showErrorModal(app, mainFlex, "Cannot update row: "+whereErr.Error())
 					return nil
 				}
 				queryArgs = append(queryArgs, whereArgs...)
 
-				targetTable := util.QuoteIdentifier(tableName)
-				if dbName != "" {
-					targetTable = fmt.Sprintf("%s.%s", util.QuoteIdentifier(dbName), util.QuoteIdentifier(tableName))
+				targetTable := quoteActiveTable(dbName, activeGridSchema, tableName)
+				if activeEngine().SupportsLimitInDML() {
+					updateQuery = fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s LIMIT 1",
+						targetTable,
+						quoteIdent(columnName),
+						placeholder(1),
+						whereSQL)
+				} else if usedPK {
+					updateQuery = fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s",
+						targetTable,
+						quoteIdent(columnName),
+						placeholder(1),
+						whereSQL)
+				} else {
+					updateQuery = fmt.Sprintf("UPDATE %s SET %s = %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)",
+						targetTable,
+						quoteIdent(columnName),
+						placeholder(1),
+						targetTable,
+						whereSQL)
 				}
-				updateQuery = fmt.Sprintf("UPDATE %s SET %s = ? WHERE %s LIMIT 1",
-					targetTable,
-					util.QuoteIdentifier(columnName),
-					whereSQL)
 
 				ctxExec, cancelExec := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancelExec()

@@ -612,16 +612,14 @@ func (s *SQLEditor) ShowTableSuggestionsModal() {
 	}
 	currentWord := strings.Trim(prefix[wordStart:cursorIdx], "`")
 
-	var matches []string
+	var matches []DBObject
 	for _, obj := range allTables {
 		if currentWord == "" || strings.HasPrefix(strings.ToUpper(obj.Name), strings.ToUpper(currentWord)) {
-			matches = append(matches, obj.Name)
+			matches = append(matches, obj)
 		}
 	}
 	if len(matches) == 0 {
-		for _, obj := range allTables {
-			matches = append(matches, obj.Name)
-		}
+		matches = append(matches, allTables...)
 	}
 	if len(matches) == 0 {
 		updateFooterText("No tables available in the active database.")
@@ -638,11 +636,14 @@ func (s *SQLEditor) ShowTableSuggestionsModal() {
 		s.restoreActiveView()
 	}
 
-	for _, tableName := range matches {
-		tName := tableName
-		list.AddItem("  "+tName, "", 0, func() {
+	for _, obj := range matches {
+		curObj := obj
+		list.AddItem("  "+curObj.DisplayName(), "", 0, func() {
 			restoreView()
-			quotedTable := "`" + tName + "`"
+			quotedTable := quoteIdent(curObj.Name)
+			if curObj.Schema != "" && curObj.Schema != "public" {
+				quotedTable = quoteQualified(curObj.Schema, curObj.Name)
+			}
 			s.TextArea.Replace(wordStart, cursorIdx, quotedTable)
 			s.App.SetFocus(s.TextArea)
 		})
