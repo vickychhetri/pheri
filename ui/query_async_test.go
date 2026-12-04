@@ -3,12 +3,14 @@ package ui
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 )
 
@@ -316,3 +318,38 @@ func TestExecuteQueryAsync_DefensiveGuards(t *testing.T) {
 		t.Errorf("expected no execution when a query is already running, but got res")
 	}
 }
+
+func TestExecuteQueryAsync_NilTableSafe(t *testing.T) {
+	saveUIGlobals(t)
+	dataTable = nil
+	footerBar = tview.NewTextView()
+
+	sim := tcell.NewSimulationScreen("UTF-8")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("failed to init sim screen: %v", err)
+	}
+	app := tview.NewApplication().SetScreen(sim)
+	go func() { _ = app.Run() }()
+	defer app.Stop()
+
+	renderQueryResult(app, &QueryResult{RowCount: 1}, nil)
+
+	db := newFakeSQLDB(t, fakeQueryResult{
+		match: "SELECT 1",
+		cols:  []string{"col"},
+		rows:  [][]driver.Value{{int64(1)}},
+	})
+	done := make(chan *QueryResult, 1)
+	ExecuteQueryAsync(app, db, "SELECT 1", nil, func(res *QueryResult) {
+		done <- res
+	})
+	select {
+	case res := <-done:
+		if res == nil || res.ErrorMessage != "" || res.RowCount != 1 {
+			t.Fatalf("expected nil-table execution to complete cleanly with 1 row, got %#v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ExecuteQueryAsync with nil table")
+	}
+}
+

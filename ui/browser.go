@@ -241,6 +241,9 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 	ClearPrimaryKeyCache()
 	ClearForeignKeyCache()
 	ClearNavHistory()
+	if !IsSearchStateEnabled {
+		searchFiltertext = ""
+	}
 	ActiveLoginDB = db
 	ActiveScreen = "browser"
 
@@ -299,6 +302,21 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 			schemaList.AddItem("  Error: "+schemaErr.Error(), "", 0, nil)
 		}
 	}
+
+	// Pre-allocate dataTable before any sidebar/schema callbacks bind it by value
+	dataTable = tview.NewTable()
+	dataTable.
+		SetBorders(true).
+		SetSelectable(true, false).
+		SetFixed(1, 0)
+	StyleTable(dataTable)
+	StyleBox(dataTable.Box, "Query Results", false)
+	dataTable.SetFocusFunc(func() {
+		StyleBox(dataTable.Box, "Query Results", true)
+	})
+	dataTable.SetBlurFunc(func() {
+		StyleBox(dataTable.Box, "Query Results", false)
+	})
 
 	// LEFT: Table list (using tview.List)
 	tableList = tview.NewList()
@@ -693,21 +711,6 @@ func UseDatabase(app *tview.Application, db *sql.DB, dbName string) {
 				AddItem(exitButton, 9, 0, false).
 				AddItem(nil, 0, 1, false), 1, 0, false)
 		activeQueryPanel = queryPanel
-
-		dataTable = tview.NewTable()
-		dataTable.
-			SetBorders(true).
-			SetSelectable(true, false).
-			SetFixed(1, 0)
-		StyleTable(dataTable)
-		StyleBox(dataTable.Box, "Query Results", false)
-
-		dataTable.SetFocusFunc(func() {
-			StyleBox(dataTable.Box, "Query Results", true)
-		})
-		dataTable.SetBlurFunc(func() {
-			StyleBox(dataTable.Box, "Query Results", false)
-		})
 
 		dataTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 			if event.Key() == tcell.KeyRune && (event.Rune() == 'e' || event.Rune() == 'E' || event.Rune() == 'i' || event.Rune() == 'I') {

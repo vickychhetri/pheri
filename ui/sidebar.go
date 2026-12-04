@@ -37,12 +37,11 @@ func filterTableList(
 			dataBaseList.Clear()
 		}
 		for _, filterDbName := range allDatabases {
-			// if strings.ToLower(filterDbName)
-
-			if strings.Contains(strings.ToLower(filterDbName), search) {
-				dataBaseList.AddItem("  "+filterDbName, "Press Enter to open database", 0, func() {
+			targetDB := filterDbName
+			if strings.Contains(strings.ToLower(targetDB), search) {
+				dataBaseList.AddItem("  "+targetDB, "Press Enter to open database", 0, func() {
 					IsSearchStateEnabled = false
-					UseDatabase(app, db, filterDbName)
+					UseDatabase(app, db, targetDB)
 				})
 			}
 

@@ -582,3 +582,213 @@ func showThemePickerModal(app *tview.Application) {
 
 	app.SetRoot(layout, true).SetFocus(list)
 }
+
+// showERDiagramModal (:er / :diagram / :erd / Ctrl+D) extracts foreign-key metadata
+// asynchronously and displays an interactive Terminal ASCII/Unicode ER diagram.
+func showERDiagramModal(app *tview.Application, db *sql.DB, dbName, focusTable string) {
+	if db == nil || strings.TrimSpace(dbName) == "" {
+		if app != nil && mainFlex != nil {
+			showErrorModal(app, mainFlex, "No active database selected for ER diagram.")
+		} else {
+			updateFooterText("No active database selected for ER diagram")
+		}
+		return
+	}
+	if app == nil {
+		return
+	}
+
+	erView := tview.NewTextView().
+		SetDynamicColors(true).
+		SetScrollable(true).
+		SetWrap(false)
+	erView.SetBackgroundColor(CurrentTheme.SurfaceBg)
+	StyleModalBox(erView.Box, fmt.Sprintf("ER Relationship Diagram (%s)", dbName))
+	erView.SetText(fmt.Sprintf("\n [yellow]Loading ER relationship diagram for %s...[-]", tview.Escape(dbName)))
+
+	statusBar := tview.NewTextView().
+		SetTextAlign(tview.AlignCenter).
+		SetDynamicColors(true)
+	statusBar.SetBackgroundColor(tcell.ColorBlack)
+
+	layout := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(erView, 0, 1, true).
+		AddItem(statusBar, 1, 0, false)
+
+	pages := tview.NewPages().
+		AddPage("er", layout, true, true)
+
+	opts := ERRenderOptions{
+		ShowOrphans: true,
+		FocusTable:  strings.TrimSpace(focusTable),
+		Colorize:    true,
+	}
+	var graph *ERGraph
+	var loadErr error
+	closed := false
+	schemaFilter := activeSchemaFilter
+	initialFocus := strings.TrimSpace(focusTable)
+	if initialFocus == "" {
+		initialFocus = strings.TrimSpace(activeGridObject)
+	}
+
+	updateStatus := func() {
+		mode := "Unicode"
+		if opts.ASCII {
+			mode = "ASCII"
+		}
+		keysMode := "All Keys"
+		if opts.CompactColumns {
+			keysMode = "Compact"
+		}
+		orphans := "On"
+		if !opts.ShowOrphans {
+			orphans = "Off"
+		}
+		focusLabel := "All"
+		if opts.FocusTable != "" {
+			focusLabel = opts.FocusTable
+		}
+		filterLabel := ""
+		if opts.FilterText != "" {
+			filterLabel = fmt.Sprintf(" | [aqua]Filter:%s[-]", tview.Escape(opts.FilterText))
+		}
+		statusBar.SetText(fmt.Sprintf(
+			"[yellow]ESC/q[-] Close | [lime]u[-] %s | [lime]v[-] %s | [lime]o[-] Orphans:%s | [lime]f[-] Focus:%s%s | [aqua]/[-] Filter | [cyan]c[-] Copy | [cyan]m[-] Mermaid | [lime]r[-] Refresh",
+			mode, keysMode, orphans, tview.Escape(focusLabel), filterLabel,
+		))
+	}
+
+	renderView := func() {
+		updateStatus()
+		if loadErr != nil {
+			erView.SetText(fmt.Sprintf("\n [red::b]Failed to inspect ER relationships:[-::-]\n [red]%s[-]\n\n [gray]Press r to retry or ESC/q to close.[-]", tview.Escape(loadErr.Error())))
+			return
+		}
+		if graph == nil {
+			erView.SetText(fmt.Sprintf("\n [yellow]Loading ER relationship diagram for %s...[-]", tview.Escape(dbName)))
+			return
+		}
+		erView.SetText(RenderERDiagram(graph, opts))
+		erView.ScrollToBeginning()
+	}
+
+	loadAsync := func() {
+		graph = nil
+		loadErr = nil
+		renderView()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			g, err := fetchERGraphData(ctx, db, dbName, schemaFilter)
+			app.QueueUpdateDraw(func() {
+				if closed {
+					return
+				}
+				graph = g
+				loadErr = err
+				renderView()
+			})
+		}()
+	}
+
+	openFilterDialog := func() {
+		filterInput := tview.NewInputField().
+			SetLabel(" Filter tables: ").
+			SetText(opts.FilterText).
+			SetFieldWidth(32)
+		filterInput.SetFieldBackgroundColor(CurrentTheme.SurfaceBg)
+		StyleModalBox(filterInput.Box, "ER Diagram Filter (ESC cancel, Enter apply)")
+
+		filterInput.SetDoneFunc(func(key tcell.Key) {
+			if key == tcell.KeyEnter {
+				opts.FilterText = strings.TrimSpace(filterInput.GetText())
+				pages.RemovePage("filter")
+				renderView()
+				app.SetFocus(erView)
+			} else if key == tcell.KeyEscape {
+				pages.RemovePage("filter")
+				app.SetFocus(erView)
+			}
+		})
+
+		modal := tview.NewFlex().
+			AddItem(nil, 0, 1, false).
+			AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
+				AddItem(nil, 0, 1, false).
+				AddItem(filterInput, 3, 1, true).
+				AddItem(nil, 0, 1, false), 56, 1, true).
+			AddItem(nil, 0, 1, false)
+
+		pages.AddPage("filter", modal, true, true)
+		app.SetFocus(filterInput)
+	}
+
+	erView.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+		if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || (e.Key() == tcell.KeyRune && (e.Rune() == 'q' || e.Rune() == 'Q')) {
+			closed = true
+			restoreWorkspaceView(app, tableList)
+			if tableList != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
+				util.SetFocusWithBorder(app, tableList)
+			}
+			return nil
+		}
+		if e.Key() != tcell.KeyRune {
+			return e
+		}
+		switch e.Rune() {
+		case 'u', 'U':
+			opts.ASCII = !opts.ASCII
+			renderView()
+			return nil
+		case 'v', 'V':
+			opts.CompactColumns = !opts.CompactColumns
+			renderView()
+			return nil
+		case 'o', 'O':
+			opts.ShowOrphans = !opts.ShowOrphans
+			renderView()
+			return nil
+		case 'f', 'F':
+			if opts.FocusTable != "" {
+				opts.FocusTable = ""
+			} else if initialFocus != "" {
+				opts.FocusTable = initialFocus
+			} else {
+				updateFooterText("Select a table or pass ':er <table>' to focus a neighborhood")
+				return nil
+			}
+			renderView()
+			return nil
+		case '/':
+			openFilterDialog()
+			return nil
+		case 'c', 'C':
+			if graph == nil {
+				updateFooterText("ER diagram is still loading")
+				return nil
+			}
+			plainOpts := opts
+			plainOpts.Colorize = false
+			util.SetClipboardText(RenderERDiagram(graph, plainOpts))
+			updateFooterText("ER diagram copied to clipboard!")
+			return nil
+		case 'm', 'M':
+			if graph == nil {
+				updateFooterText("ER diagram is still loading")
+				return nil
+			}
+			util.SetClipboardText(RenderERMermaid(graph, opts))
+			updateFooterText("Mermaid erDiagram copied to clipboard!")
+			return nil
+		case 'r', 'R':
+			loadAsync()
+			return nil
+		}
+		return e
+	})
+
+	updateStatus()
+	app.SetRoot(CreateLayoutWithFooter(app, pages), true).SetFocus(erView)
+	loadAsync()
+}

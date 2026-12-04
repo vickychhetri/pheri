@@ -99,6 +99,9 @@ var activeQuerySequence uint64
 
 // ExecuteQueryAsync executes a database query off the UI thread with context cancellation
 func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *tview.Table, onComplete func(res *QueryResult)) {
+	if table == nil {
+		table = dataTable
+	}
 	if isQueryRunning.Load() {
 		updateFooterText("A query is already executing. Press Ctrl+C or Esc to cancel it first.")
 		return
@@ -159,11 +162,13 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 	isQueryRunning.Store(true)
 	activeQueryMutex.Unlock()
 
-	table.Clear()
-	table.SetBorders(false)
-	table.SetCell(0, 0, tview.NewTableCell("[yellow::b]Executing query in background... [aqua](Ctrl+C / Esc: Cancel)[-::-]").
-		SetAlign(tview.AlignCenter).
-		SetSelectable(false))
+	if table != nil {
+		table.Clear()
+		table.SetBorders(false)
+		table.SetCell(0, 0, tview.NewTableCell("[yellow::b]Executing query in background... [aqua](Ctrl+C / Esc: Cancel)[-::-]").
+			SetAlign(tview.AlignCenter).
+			SetSelectable(false))
+	}
 	UpdateFooterRunningQuery(0)
 
 	startTime := time.Now()
@@ -184,9 +189,11 @@ func ExecuteQueryAsync(app *tview.Application, db *sql.DB, query string, table *
 				app.QueueUpdateDraw(func() {
 					if isQueryRunning.Load() {
 						UpdateFooterRunningQuery(elapsed)
-						table.SetCell(0, 0, tview.NewTableCell(fmt.Sprintf("[yellow::b]Executing query... (%0.1fs) [aqua::b](Ctrl+C / Esc: Cancel)[-::-]", elapsed.Seconds())).
-							SetAlign(tview.AlignCenter).
-							SetSelectable(false))
+						if table != nil {
+							table.SetCell(0, 0, tview.NewTableCell(fmt.Sprintf("[yellow::b]Executing query... (%0.1fs) [aqua::b](Ctrl+C / Esc: Cancel)[-::-]", elapsed.Seconds())).
+								SetAlign(tview.AlignCenter).
+								SetSelectable(false))
+						}
 					}
 				})
 			}
