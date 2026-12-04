@@ -582,3 +582,143 @@ func showThemePickerModal(app *tview.Application) {
 
 	app.SetRoot(layout, true).SetFocus(list)
 }
+
+// showDeadlockInspectorModal (:deadlock / :locks / Ctrl+L) asynchronously inspects
+// MySQL InnoDB deadlock & engine status or PostgreSQL blocking lock contention.
+func showDeadlockInspectorModal(app *tview.Application, db *sql.DB) {
+	if db == nil {
+		if app != nil && mainFlex != nil {
+			showErrorModal(app, mainFlex, "No active database connection for deadlock inspection.")
+		} else {
+			updateFooterText("No active database connection for deadlock inspection")
+		}
+		return
+	}
+	if app == nil {
+		return
+	}
+
+	eng := activeEngine()
+	reportView := tview.NewTextView().
+		SetDynamicColors(true).
+		SetScrollable(true).
+		SetWrap(false)
+	reportView.SetBackgroundColor(CurrentTheme.SurfaceBg)
+	StyleModalBox(reportView.Box, fmt.Sprintf("Deadlock & Engine Lock Inspector (%s)", eng.DisplayName()))
+	reportView.SetText("\n [yellow]Inspecting engine locks and deadlock status...[-]")
+
+	statusBar := tview.NewTextView().
+		SetTextAlign(tview.AlignCenter).
+		SetDynamicColors(true)
+	statusBar.SetBackgroundColor(tcell.ColorBlack)
+
+	layout := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(reportView, 0, 1, true).
+		AddItem(statusBar, 1, 0, false)
+
+	var report *DeadlockReport
+	var loadErr error
+	rawMode := false
+	closed := false
+
+	rawLabel := "Raw InnoDB Status"
+	if eng == dbs.EnginePostgres {
+		rawLabel = "pg_locks Matrix"
+	}
+
+	updateStatus := func() {
+		viewMode := "Parsed Report"
+		if rawMode {
+			viewMode = rawLabel
+		}
+		statusBar.SetText(fmt.Sprintf(
+			"[yellow]ESC/q[-] Close | [lime]w[-] View:%s | [cyan]c[-] Copy | [lime]r[-] Refresh | [aqua]p[-] Process Manager",
+			viewMode,
+		))
+	}
+
+	renderContent := func() {
+		updateStatus()
+		if loadErr != nil {
+			reportView.SetText(fmt.Sprintf("\n [red::b]Failed to inspect deadlocks/locks:[-::-]\n [red]%s[-]\n\n [gray]Press r to retry or ESC/q to close.[-]", tview.Escape(loadErr.Error())))
+			return
+		}
+		if report == nil {
+			reportView.SetText("\n [yellow]Inspecting engine locks and deadlock status...[-]")
+			return
+		}
+		if rawMode {
+			raw := report.RawDetail
+			if strings.TrimSpace(raw) == "" {
+				raw = "(No raw engine status or lock matrix output captured.)"
+			}
+			reportView.SetText("[white]" + tview.Escape(raw) + "[-]")
+		} else {
+			reportView.SetText(RenderDeadlockReport(report, true))
+		}
+		reportView.ScrollToBeginning()
+	}
+
+	loadAsync := func() {
+		report = nil
+		loadErr = nil
+		renderContent()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			rep, err := fetchDeadlockReport(ctx, db)
+			app.QueueUpdateDraw(func() {
+				if closed {
+					return
+				}
+				report = rep
+				loadErr = err
+				renderContent()
+			})
+		}()
+	}
+
+	reportView.SetInputCapture(func(e *tcell.EventKey) *tcell.EventKey {
+		if e.Key() == tcell.KeyEscape || e.Key() == tcell.KeyEnter || (e.Key() == tcell.KeyRune && (e.Rune() == 'q' || e.Rune() == 'Q')) {
+			closed = true
+			restoreWorkspaceView(app, tableList)
+			if tableList != nil && (activeSQLEditor == nil || !activeSQLEditor.IsFullscreen) {
+				util.SetFocusWithBorder(app, tableList)
+			}
+			return nil
+		}
+		if e.Key() != tcell.KeyRune {
+			return e
+		}
+		switch e.Rune() {
+		case 'w', 'W':
+			rawMode = !rawMode
+			renderContent()
+			return nil
+		case 'c', 'C':
+			if report == nil {
+				updateFooterText("Deadlock inspection is still loading")
+				return nil
+			}
+			clipText := report.RawDetail
+			if !rawMode {
+				clipText = RenderDeadlockReport(report, false)
+			}
+			util.SetClipboardText(clipText)
+			updateFooterText("Deadlock & engine report copied to clipboard!")
+			return nil
+		case 'r', 'R':
+			loadAsync()
+			return nil
+		case 'p', 'P':
+			closed = true
+			ShowProcessListModal(app, db)
+			return nil
+		}
+		return e
+	})
+
+	updateStatus()
+	app.SetRoot(CreateLayoutWithFooter(app, layout), true).SetFocus(reportView)
+	loadAsync()
+}

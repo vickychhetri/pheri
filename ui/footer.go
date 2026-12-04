@@ -267,6 +267,12 @@ func handleGlobalCommand(app *tview.Application, cmd string) {
 		} else {
 			updateFooterText("No active database selected for schema comparison")
 		}
+	case "deadlock", "locks", "innodb", "engine":
+		if activeGridDB != nil {
+			showDeadlockInspectorModal(app, activeGridDB)
+		} else {
+			updateFooterText("No active database connection for deadlock inspection")
+		}
 	case "history", "hist":
 		if activeGridDB != nil {
 			showQueryHistoryModal(app, activeGridDB, activeSQLEditor)
@@ -426,7 +432,7 @@ func ShowCommandPaletteModal(app *tview.Application) {
 	hintView := tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft).
-		SetText(" [gray]Commands: [aqua]expand[-] │ [aqua]full[-] │ [aqua]default[-] │ [aqua]commit[-] │ [aqua]review[-] │ [aqua]help[-] │ [aqua]quit[-]")
+		SetText(" [gray]Commands: [aqua]deadlock[-] │ [aqua]expand[-] │ [aqua]full[-] │ [aqua]default[-] │ [aqua]commit[-] │ [aqua]help[-] │ [aqua]quit[-]")
 	hintView.SetBackgroundColor(CurrentTheme.SurfaceBg)
 
 	box := tview.NewFlex().SetDirection(tview.FlexRow).

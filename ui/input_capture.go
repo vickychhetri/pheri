@@ -159,6 +159,16 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
+		// 13b. Deadlock & Engine Lock Inspector (Ctrl+L outside text inputs)
+		if event.Key() == tcell.KeyCtrlL && !isInputFocused(app) {
+			if activeGridDB != nil {
+				showDeadlockInspectorModal(app, activeGridDB)
+			} else {
+				updateFooterText("No active database connection for deadlock inspection")
+			}
+			return nil
+		}
+
 		// 14. Database Import Wizard (F9)
 		if event.Key() == tcell.KeyF9 {
 			if activeGridDB != nil && activeGridDBName != "" {
