@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$OutputPath = "c:\Users\vicky\Desktop\pj\pheri\pheri_feature_roadmap_tracker.xlsx",
     [string]$CsvPath = "c:\Users\vicky\Desktop\pj\pheri\pheri_feature_roadmap_tracker.csv"
 )
@@ -311,16 +311,16 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-23"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 5: Architecture & Diagnostics"
         Category = "Diagnostics"
         Feature = "Terminal ASCII / Unicode ER Relationship Diagram"
-        CurrentState = "Users must inspect individual table foreign keys manually"
+        CurrentState = "Interactive Terminal Unicode/ASCII ER diagram modal (:er, :diagram, :erd, Ctrl+D) with MySQL and PostgreSQL schema extraction, cardinality detection, focus/filter toggles, and Mermaid export"
         ProposedChange = "Generate visual ASCII/Unicode relationship graph (:er / :diagram) showing connected tables and cardinality"
-        TargetFiles = "ui/tools.go"
+        TargetFiles = "ui/er_diagram.go, ui/provider.go, ui/tools.go, ui/footer.go, ui/input_capture.go, ui/help.go, ui/er_diagram_test.go"
         Effort = "3-4 days"
-        Notes = "High-impact visual feature for understanding database schemas"
+        Notes = "Shipped with 1:1 / N:1 cardinality detection, neighborhood focus (:er <table>), filter/compact/orphan toggles, and Mermaid erDiagram clipboard export (Issue #38)"
     },
     [PSCustomObject]@{
         ID = "PHERI-24"
@@ -376,16 +376,42 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-28"
-        Status = "To Do"
+        Status = "In Progress"
         Priority = "P3 - Low"
         Phase = "Phase 5: Architecture & Diagnostics"
         Category = "Architecture"
         Feature = "Abstract Generic DatabaseDriver Interface"
-        CurrentState = "Codebase hardcoded exclusively to MySQL network driver"
-        ProposedChange = "Create DatabaseDriver interface: Connect, GetDatabases, GetTables, ExecuteQuery, ExplainQuery for Postgres & SQLite"
-        TargetFiles = "dbs/driver.go, dbs/mysql.go, dbs/postgres.go, dbs/sqlite.go"
+        CurrentState = "Engine/Dialect abstraction (dbs/dialect.go, ui/provider.go) implemented for MySQL & PostgreSQL; SQLite pending"
+        ProposedChange = "Extend dialect/provider interface cleanly across MySQL, PostgreSQL & SQLite"
+        TargetFiles = "dbs/dialect.go, dbs/mysql.go, dbs/postgres.go, ui/provider.go, dbs/sqlite.go"
         Effort = "4-5 days"
-        Notes = "Lays the foundation for multi-database engine support"
+        Notes = "MySQL & PostgreSQL production parity shipped; SQLite remains future extension"
+    },
+    [PSCustomObject]@{
+        ID = "PHERI-29"
+        Status = "Done"
+        Priority = "P1 - High"
+        Phase = "Phase 3: Editor Superpowers"
+        Category = "SQL Editor"
+        Feature = "SQL Query Formatter, Expand/Full-Screen Modes & Copy All"
+        CurrentState = "Token-aware SQL formatter (Ctrl+Alt+F / :format), 3 editor modes (Default / Expanded Ctrl+G / Fullscreen F11), and Copy All Rows (Ctrl+A)"
+        ProposedChange = "Format SQL with dialect awareness (including :: casts, $$ dollar quotes) and ergonomic viewport & bulk copy controls"
+        TargetFiles = "ui/sql_formatter.go, ui/sqleditor.go, ui/browser.go, ui/row_copy.go"
+        Effort = "2 days"
+        Notes = "Shipped via PR #72 & #73 (Issues #64, #65)"
+    },
+    [PSCustomObject]@{
+        ID = "PHERI-30"
+        Status = "Done"
+        Priority = "P0 - Critical"
+        Phase = "Phase 6: Multi-Engine Expansion"
+        Category = "Core Engine"
+        Feature = "Production-Grade PostgreSQL Support (Phases 1-3)"
+        CurrentState = "Native pgx/v5 driver (TCP/TLS/SSH/Unix socket), Schemas->Objects sidebar hierarchy, pg_catalog DDL/FK/CRUD/ctid, $$ batch/formatter, F4-F7 diagnostics, export/backup/import parity"
+        ProposedChange = "First-class PostgreSQL support alongside MySQL with dialect quoting, $1..$N placeholders, RETURNING, JSON EXPLAIN, pg_stat_activity & pg_stat_database"
+        TargetFiles = "dbs/dialect.go, dbs/postgres.go, ui/provider.go, ui/schemaddl/schemaddl.go, ui/browser.go, ui/explain.go, ui/processlist.go, ui/tools.go, ui/export.go, ui/export_full.go, ui/import.go"
+        Effort = "5 days"
+        Notes = "Shipped Phases 1-3 + MySQL regression/edge-case fixes (PR #74, #75, #76, fix/mysql-nil-datatable-and-ddl)"
     }
 )
 
@@ -550,8 +576,10 @@ foreach ($t in $tasks) {
     elseif ($t.Priority -like "*P2*") { $pStyle = 4 }
     elseif ($t.Priority -like "*P3*") { $pStyle = 5 }
 
-    # Status style: Style 6 (Gray pill)
+    # Status style: 5=Done (green), 4=In Progress (blue), 6=To Do (gray)
     $statusStyle = 6
+    if ($t.Status -eq "Done") { $statusStyle = 5 }
+    elseif ($t.Status -eq "In Progress") { $statusStyle = 4 }
 
     [void]$sb.AppendLine("    <row r=""$rowNum"" ht=""22"" customHeight=""1"">")
     for ($c = 0; $c -lt $vals.Count; $c++) {

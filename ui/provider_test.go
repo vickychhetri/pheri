@@ -313,4 +313,87 @@ func TestListSchemasAndObjects_PostgresSQLSafety(t *testing.T) {
 	}
 }
 
+func TestFetchObjectDDL_MySQLTableAndView(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EngineMySQL
+
+	db := newFakeSQLDB(t,
+		fakeQueryResult{
+			match: "SHOW CREATE TABLE",
+			cols:  []string{"Table", "Create Table"},
+			rows:  [][]driver.Value{{"actor", "CREATE TABLE `actor` (`actor_id` smallint unsigned NOT NULL)"}},
+		},
+		fakeQueryResult{
+			match: "SHOW CREATE VIEW",
+			cols:  []string{"View", "Create View", "character_set_client", "collation_connection"},
+			rows:  [][]driver.Value{{"actor_info", "CREATE VIEW `actor_info` AS SELECT 1", "utf8mb4", "utf8mb4_0900_ai_ci"}},
+		},
+	)
+
+	tblDDL, err := fetchObjectDDL(db, "sakila", DBObject{Name: "actor", Type: "TABLE"})
+	if err != nil {
+		t.Fatalf("fetchObjectDDL TABLE failed: %v", err)
+	}
+	if !strings.Contains(tblDDL, "CREATE TABLE `actor`") {
+		t.Errorf("unexpected table DDL: %q", tblDDL)
+	}
+
+	viewDDL, err := fetchObjectDDL(db, "sakila", DBObject{Name: "actor_info", Type: "VIEW"})
+	if err != nil {
+		t.Fatalf("fetchObjectDDL VIEW failed: %v", err)
+	}
+	if !strings.Contains(viewDDL, "CREATE VIEW `actor_info`") {
+		t.Errorf("unexpected view DDL: %q", viewDDL)
+	}
+}
+
+func TestApplySortToSQLQuery_PostgresReturningNeverReexecutesMutation(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+
+	for _, mutSQL := range []string{
+		`INSERT INTO "public"."users" ("name") VALUES ('Ada') RETURNING id`,
+		`UPDATE "public"."users" SET "active" = true WHERE "id" = 1 RETURNING *`,
+		`WITH ins AS (SELECT 1) INSERT INTO "public"."t" SELECT * FROM ins RETURNING *`,
+	} {
+		if rewritten, ok := ApplySortToSQLQuery(mutSQL, "id", SortAsc); ok || rewritten != "" {
+			t.Errorf("mutation with RETURNING must sort in-memory (ok=false), got ok=%v sql=%q", ok, rewritten)
+		}
+	}
+
+	cteSelect, ok := ApplySortToSQLQuery(`WITH active_u AS (SELECT id, name FROM "public"."users" WHERE active) SELECT * FROM active_u LIMIT 25`, "name", SortDesc)
+	if !ok || !strings.Contains(cteSelect, `ORDER BY "name" DESC LIMIT 25`) {
+		t.Errorf("expected CTE SELECT to rewrite ORDER BY cleanly, got ok=%v sql=%q", ok, cteSelect)
+	}
+}
+
+func TestPKCache_IsolationAcrossPostgresDatabases(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+	activeGridSchema = "public"
+	ClearPrimaryKeyCache()
+
+	db1 := newFakeSQLDB(t, fakeQueryResult{
+		match: "JOIN LATERAL unnest(i.indkey)",
+		cols:  []string{"attname"},
+		rows:  [][]driver.Value{{"db1_id"}},
+	})
+	db2 := newFakeSQLDB(t, fakeQueryResult{
+		match: "JOIN LATERAL unnest(i.indkey)",
+		cols:  []string{"attname"},
+		rows:  [][]driver.Value{{"db2_uuid"}},
+	})
+
+	pk1, err := GetPrimaryKeyColumns(db1, "alpha_db", "users")
+	if err != nil || len(pk1) != 1 || pk1[0] != "db1_id" {
+		t.Fatalf("db1 PK = %v, err=%v", pk1, err)
+	}
+	pk2, err := GetPrimaryKeyColumns(db2, "beta_db", "users")
+	if err != nil || len(pk2) != 1 || pk2[0] != "db2_uuid" {
+		t.Fatalf("expected separate PK cache per Postgres database, got %v err=%v", pk2, err)
+	}
+}
+
+
+
 

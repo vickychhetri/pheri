@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"database/sql"
+	"database/sql/driver"
 	"mysql-tui/dbs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,4 +234,100 @@ func TestPostgresExportAndImportHelpers(t *testing.T) {
 		t.Errorf("splitSQLStatements dollar quote mismatch: %#v", stmts)
 	}
 }
+
+func TestBuildPostgresSequenceResetSQL_EmptyTableSafe(t *testing.T) {
+	db := newFakeSQLDB(t, fakeQueryResult{
+		match: "pg_get_serial_sequence",
+		cols:  []string{"attname", "pg_get_serial_sequence"},
+		rows:  [][]driver.Value{{"id", "analytics.events_id_seq"}},
+	})
+	sqlOut := buildPostgresSequenceResetSQL(db, "analytics", "events")
+	want := `SELECT pg_catalog.setval('analytics.events_id_seq', COALESCE((SELECT MAX("id") FROM "analytics"."events"), 1), (SELECT MAX("id") IS NOT NULL FROM "analytics"."events"));`
+	if strings.TrimSpace(sqlOut) != want {
+		t.Errorf("sequence reset SQL = %q\nwant: %q", strings.TrimSpace(sqlOut), want)
+	}
+}
+
+type recordExecDriver struct {
+	mu    *sync.Mutex
+	execs *[]string
+}
+
+func (d *recordExecDriver) Open(string) (driver.Conn, error) { return &recordExecConn{d}, nil }
+
+type recordExecConn struct{ d *recordExecDriver }
+
+func (c *recordExecConn) Prepare(q string) (driver.Stmt, error) { return &recordExecStmt{c.d, q}, nil }
+func (c *recordExecConn) Close() error                          { return nil }
+func (c *recordExecConn) Begin() (driver.Tx, error)             { return nil, nil }
+
+type recordExecStmt struct {
+	d *recordExecDriver
+	q string
+}
+
+func (s *recordExecStmt) Close() error  { return nil }
+func (s *recordExecStmt) NumInput() int { return -1 }
+func (s *recordExecStmt) Exec([]driver.Value) (driver.Result, error) {
+	s.d.mu.Lock()
+	*s.d.execs = append(*s.d.execs, s.q)
+	s.d.mu.Unlock()
+	return driver.RowsAffected(1), nil
+}
+func (s *recordExecStmt) Query([]driver.Value) (driver.Rows, error) {
+	return &fakeSQLRows{}, nil
+}
+
+func TestProcessSQLFileStream_AndSessionVars_Postgres(t *testing.T) {
+	saveUIGlobals(t)
+	ActiveEngine = dbs.EnginePostgres
+
+	var mu sync.Mutex
+	var execs []string
+	drvName := "record-exec-pg-import"
+	sql.Register(drvName, &recordExecDriver{mu: &mu, execs: &execs})
+	db, err := sql.Open(drvName, "")
+	if err != nil {
+		t.Fatalf("failed to open recording db: %v", err)
+	}
+	defer db.Close()
+
+	// 1. Verify setImportSessionVariables never starts raw BEGIN (prevents 25P02 cascade on Postgres)
+	if err := setImportSessionVariables(db); err != nil {
+		t.Fatalf("setImportSessionVariables failed: %v", err)
+	}
+	for _, q := range execs {
+		if strings.EqualFold(strings.TrimSpace(q), "BEGIN") {
+			t.Fatalf("setImportSessionVariables must not execute raw BEGIN under Postgres")
+		}
+	}
+	execs = nil
+
+	// 2. Write gzipped mixed dump and verify dollar-quoted blocks stay intact while MySQL directives skip
+	dump := strings.Join([]string{
+		"-- MySQL / mixed directives that must be skipped under Postgres",
+		"SET FOREIGN_KEY_CHECKS=0;",
+		"/*!40101 SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;",
+		"DO $$ BEGIN PERFORM 1; RAISE NOTICE 'hi;'; END $$;",
+		"CREATE FUNCTION f() RETURNS int AS $fn$ BEGIN RETURN 42; END; $fn$ LANGUAGE plpgsql;",
+		`INSERT INTO "public"."items" VALUES (1, 'O''Reilly');`,
+	}, "\n")
+
+	gzPath := filepath.Join(t.TempDir(), "pg_import_test.sql.gz")
+	if err := writeExportFile(gzPath, []byte(dump)); err != nil {
+		t.Fatalf("writeExportFile failed: %v", err)
+	}
+
+	succ, errs, err := processSQLFileStream(gzPath, nil, db, "dump")
+	if err != nil {
+		t.Fatalf("processSQLFileStream failed: %v", err)
+	}
+	if errs != 0 || succ != 3 {
+		t.Fatalf("expected succ=3 errs=0, got succ=%d errs=%d (execs=%#v)", succ, errs, execs)
+	}
+	if !strings.Contains(execs[0], "DO $$") || !strings.Contains(execs[1], "$fn$") || !strings.Contains(execs[2], "O''Reilly") {
+		t.Errorf("unexpected executed statements: %#v", execs)
+	}
+}
+
 

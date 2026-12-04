@@ -267,6 +267,16 @@ func handleGlobalCommand(app *tview.Application, cmd string) {
 		} else {
 			updateFooterText("No active database selected for schema comparison")
 		}
+	case "er", "diagram", "erd":
+		focusTable := ""
+		if len(parts) > 1 {
+			focusTable = strings.TrimSpace(parts[1])
+		}
+		if activeGridDB != nil && activeGridDBName != "" {
+			showERDiagramModal(app, activeGridDB, activeGridDBName, focusTable)
+		} else {
+			updateFooterText("No active database selected for ER diagram")
+		}
 	case "history", "hist":
 		if activeGridDB != nil {
 			showQueryHistoryModal(app, activeGridDB, activeSQLEditor)
@@ -426,7 +436,7 @@ func ShowCommandPaletteModal(app *tview.Application) {
 	hintView := tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft).
-		SetText(" [gray]Commands: [aqua]expand[-] │ [aqua]full[-] │ [aqua]default[-] │ [aqua]commit[-] │ [aqua]review[-] │ [aqua]help[-] │ [aqua]quit[-]")
+		SetText(" [gray]Commands: [aqua]er[-] │ [aqua]diff[-] │ [aqua]expand[-] │ [aqua]full[-] │ [aqua]default[-] │ [aqua]commit[-] │ [aqua]review[-] │ [aqua]help[-] │ [aqua]quit[-]")
 	hintView.SetBackgroundColor(CurrentTheme.SurfaceBg)
 
 	box := tview.NewFlex().SetDirection(tview.FlexRow).

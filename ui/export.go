@@ -142,7 +142,10 @@ func buildPostgresSequenceResetSQL(db *sql.DB, schemaName, tableName string) str
 	if db == nil {
 		return ""
 	}
-	schema := activeTableQualifier("", schemaName)
+	schema := strings.TrimSpace(schemaName)
+	if schema == "" {
+		schema = "public"
+	}
 	target := dbs.EnginePostgres.QuoteQualified(schema, tableName)
 	rows, err := db.Query(`
 		SELECT a.attname, pg_get_serial_sequence($1, a.attname)
@@ -162,8 +165,8 @@ func buildPostgresSequenceResetSQL(db *sql.DB, schemaName, tableName string) str
 		var seq sql.NullString
 		if rows.Scan(&col, &seq) == nil && seq.Valid && seq.String != "" {
 			qCol := dbs.EnginePostgres.QuoteIdentifier(col)
-			sb.WriteString(fmt.Sprintf("SELECT pg_catalog.setval(%s, COALESCE((SELECT MAX(%s) FROM %s), 1), true);\n",
-				dbs.EnginePostgres.FormatStringLiteral(seq.String), qCol, target))
+			sb.WriteString(fmt.Sprintf("SELECT pg_catalog.setval(%s, COALESCE((SELECT MAX(%s) FROM %s), 1), (SELECT MAX(%s) IS NOT NULL FROM %s));\n",
+				dbs.EnginePostgres.FormatStringLiteral(seq.String), qCol, target, qCol, target))
 		}
 	}
 	return sb.String()

@@ -507,12 +507,10 @@ func processSQLFileStream(filePath string, progressChan chan string, db *sql.DB,
 func setImportSessionVariables(db *sql.DB) error {
 	if activeEngine() == dbs.EnginePostgres {
 		for _, q := range []string{
-			"BEGIN",
-			"SET CONSTRAINTS ALL DEFERRED",
 			"SET client_min_messages = warning",
 			"SET standard_conforming_strings = on",
 		} {
-			if _, err := db.Exec(q); err != nil && !strings.Contains(q, "CONSTRAINTS") {
+			if _, err := db.Exec(q); err != nil {
 				return err
 			}
 		}
@@ -543,9 +541,7 @@ func setImportSessionVariables(db *sql.DB) error {
 
 func restoreImportSessionVariables(db *sql.DB) {
 	if activeEngine() == dbs.EnginePostgres {
-		for _, q := range []string{"COMMIT", "RESET ALL"} {
-			_, _ = db.Exec(q)
-		}
+		_, _ = db.Exec("RESET ALL")
 		return
 	}
 

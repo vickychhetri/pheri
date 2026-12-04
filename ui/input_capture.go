@@ -151,6 +151,16 @@ func setupGlobalInputCapture(app *tview.Application, db *sql.DB, dbName string) 
 			return nil
 		}
 
+		// 12b. ER Relationship Diagram (Ctrl+D outside text inputs)
+		if event.Key() == tcell.KeyCtrlD && !isInputFocused(app) {
+			if activeGridDB != nil && activeGridDBName != "" {
+				showERDiagramModal(app, activeGridDB, activeGridDBName, "")
+			} else {
+				updateFooterText("No active database selected for ER diagram")
+			}
+			return nil
+		}
+
 		// 13. High-Speed Parallel Worker Export (Ctrl+W or F8)
 		if event.Key() == tcell.KeyCtrlW || event.Key() == tcell.KeyF8 {
 			if activeGridDB != nil && activeGridDBName != "" {
