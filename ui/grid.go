@@ -131,6 +131,9 @@ func openTableOrView(app *tview.Application, db *sql.DB, queryBox *tview.TextAre
 }
 
 func renderQueryResult(app *tview.Application, res *QueryResult, table *tview.Table) {
+	if table == nil {
+		return
+	}
 	table.Clear()
 	table.SetBorders(false)
 

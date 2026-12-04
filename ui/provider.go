@@ -270,6 +270,26 @@ func fetchObjectDDL(db *sql.DB, dbName string, obj DBObject) (string, error) {
 	}
 
 	switch obj.Type {
+	case "TABLE":
+		query := fmt.Sprintf("SHOW CREATE TABLE %s", dbs.EngineMySQL.QuoteQualified(dbName, obj.Name))
+		var tblName, ddl sql.NullString
+		if err := db.QueryRow(query).Scan(&tblName, &ddl); err != nil {
+			return "", err
+		}
+		if !ddl.Valid || strings.TrimSpace(ddl.String) == "" {
+			return "", schemaddl.ErrNoDDL
+		}
+		return ddl.String, nil
+	case "VIEW":
+		query := fmt.Sprintf("SHOW CREATE VIEW %s", dbs.EngineMySQL.QuoteQualified(dbName, obj.Name))
+		var viewName, ddl, charset, collation sql.NullString
+		if err := db.QueryRow(query).Scan(&viewName, &ddl, &charset, &collation); err != nil {
+			return "", err
+		}
+		if !ddl.Valid || strings.TrimSpace(ddl.String) == "" {
+			return "", schemaddl.ErrNoDDL
+		}
+		return ddl.String, nil
 	case "PROCEDURE":
 		query := fmt.Sprintf(`SELECT routine_name, data_type, is_deterministic, security_type, definer, routine_definition
 			FROM INFORMATION_SCHEMA.ROUTINES
@@ -569,3 +589,235 @@ func fetchTableIndexes(ctx context.Context, db *sql.DB, dbName, schemaName, tabl
 	}
 	return out, idxRows.Err()
 }
+
+// fetchERGraphData collects tables, columns, key flags, and foreign key relationships
+// across the active database (MySQL) or selected schema/all schemas (PostgreSQL).
+func fetchERGraphData(ctx context.Context, db *sql.DB, dbName, schemaFilter string) (*ERGraph, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database connection is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	eng := activeEngine()
+	var rawCols []erRawColumn
+	var rawFKs []erRawFK
+
+	if eng == dbs.EnginePostgres {
+		colQuery := `
+			SELECT
+				n.nspname,
+				c.relname,
+				a.attname,
+				pg_catalog.format_type(a.atttypid, a.atttypmod),
+				NOT a.attnotnull AS is_nullable,
+				COALESCE(pk_any.attnum IS NOT NULL, false) AS is_pk,
+				COALESCE(pk_single.attnum IS NOT NULL OR uk_single.attnum IS NOT NULL, false) AS is_single_unique
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+			LEFT JOIN (
+				SELECT DISTINCT i.indrelid, k.attnum
+				FROM pg_catalog.pg_index i
+				JOIN LATERAL unnest(i.indkey) AS k(attnum) ON true
+				WHERE i.indisprimary
+			) pk_any ON pk_any.indrelid = c.oid AND pk_any.attnum = a.attnum
+			LEFT JOIN (
+				SELECT DISTINCT i.indrelid, MIN(k.attnum) AS attnum
+				FROM pg_catalog.pg_index i
+				JOIN LATERAL unnest(i.indkey) AS k(attnum) ON true
+				WHERE i.indisprimary
+				GROUP BY i.indexrelid, i.indrelid
+				HAVING COUNT(*) = 1
+			) pk_single ON pk_single.indrelid = c.oid AND pk_single.attnum = a.attnum
+			LEFT JOIN (
+				SELECT DISTINCT i.indrelid, MIN(k.attnum) AS attnum
+				FROM pg_catalog.pg_index i
+				JOIN LATERAL unnest(i.indkey) AS k(attnum) ON true
+				WHERE i.indisunique
+				GROUP BY i.indexrelid, i.indrelid
+				HAVING COUNT(*) = 1
+			) uk_single ON uk_single.indrelid = c.oid AND uk_single.attnum = a.attnum
+			WHERE c.relkind IN ('r', 'p')
+			  AND a.attnum > 0
+			  AND NOT a.attisdropped
+			  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+			  AND n.nspname NOT LIKE 'pg_temp_%'
+			  AND n.nspname NOT LIKE 'pg_toast_temp_%'
+			  AND ($1 = '' OR n.nspname = $1)
+			ORDER BY (n.nspname = 'public') DESC, n.nspname, c.relname, a.attnum
+		`
+		colRows, err := db.QueryContext(ctx, colQuery, schemaFilter)
+		if err != nil {
+			return nil, err
+		}
+		defer colRows.Close()
+
+		for colRows.Next() {
+			var r erRawColumn
+			if scanErr := colRows.Scan(&r.Schema, &r.Table, &r.Name, &r.DataType, &r.IsNullable, &r.IsPK, &r.IsSingleUnique); scanErr == nil {
+				rawCols = append(rawCols, r)
+			}
+		}
+		if err := colRows.Err(); err != nil {
+			return nil, err
+		}
+
+		fkQuery := `
+			SELECT
+				con.conname,
+				src_ns.nspname,
+				src_cls.relname,
+				src_att.attname,
+				ref_ns.nspname,
+				ref_cls.relname,
+				ref_att.attname,
+				con.confdeltype::text,
+				con.confupdtype::text
+			FROM pg_catalog.pg_constraint con
+			JOIN pg_catalog.pg_class src_cls ON src_cls.oid = con.conrelid
+			JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src_cls.relnamespace
+			JOIN pg_catalog.pg_class ref_cls ON ref_cls.oid = con.confrelid
+			JOIN pg_catalog.pg_namespace ref_ns ON ref_ns.oid = ref_cls.relnamespace
+			JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(src_attnum, ref_attnum, ord) ON true
+			JOIN pg_catalog.pg_attribute src_att ON src_att.attrelid = con.conrelid AND src_att.attnum = cols.src_attnum
+			JOIN pg_catalog.pg_attribute ref_att ON ref_att.attrelid = con.confrelid AND ref_att.attnum = cols.ref_attnum
+			WHERE con.contype = 'f'
+			  AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+			  AND ($1 = '' OR src_ns.nspname = $1)
+			ORDER BY src_ns.nspname, src_cls.relname, con.conname, cols.ord
+		`
+		fkRows, err := db.QueryContext(ctx, fkQuery, schemaFilter)
+		if err != nil {
+			return nil, err
+		}
+		defer fkRows.Close()
+
+		for fkRows.Next() {
+			var f erRawFK
+			var delCode, updCode sql.NullString
+			if scanErr := fkRows.Scan(&f.ConstraintName, &f.FromSchema, &f.FromTable, &f.FromColumn, &f.ToSchema, &f.ToTable, &f.ToColumn, &delCode, &updCode); scanErr == nil {
+				f.OnDelete = decodePGFKAction(delCode.String)
+				f.OnUpdate = decodePGFKAction(updCode.String)
+				rawFKs = append(rawFKs, f)
+			}
+		}
+		if err := fkRows.Err(); err != nil {
+			return nil, err
+		}
+
+		return buildERGraph(eng, dbName, schemaFilter, rawCols, rawFKs), nil
+	}
+
+	// MySQL catalog queries
+	colQuery := `
+		SELECT
+			c.TABLE_NAME,
+			c.COLUMN_NAME,
+			COALESCE(c.COLUMN_TYPE, c.DATA_TYPE),
+			c.IS_NULLABLE,
+			COALESCE(c.COLUMN_KEY, '')
+		FROM INFORMATION_SCHEMA.COLUMNS c
+		JOIN INFORMATION_SCHEMA.TABLES t
+		  ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
+		WHERE c.TABLE_SCHEMA = ?
+		  AND t.TABLE_TYPE = 'BASE TABLE'
+		ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+	`
+	colRows, err := db.QueryContext(ctx, colQuery, dbName)
+	if err != nil {
+		return nil, err
+	}
+	defer colRows.Close()
+
+	singleUniqueSet := map[string]bool{}
+	statQuery := `
+		SELECT TABLE_NAME, MAX(COLUMN_NAME)
+		FROM INFORMATION_SCHEMA.STATISTICS
+		WHERE TABLE_SCHEMA = ? AND NON_UNIQUE = 0
+		GROUP BY TABLE_NAME, INDEX_NAME
+		HAVING COUNT(*) = 1
+	`
+	if statRows, sErr := db.QueryContext(ctx, statQuery, dbName); sErr == nil {
+		for statRows.Next() {
+			var tbl, col sql.NullString
+			if statRows.Scan(&tbl, &col) == nil && tbl.String != "" && col.String != "" {
+				singleUniqueSet[tbl.String+"."+col.String] = true
+			}
+		}
+		statRows.Close()
+	}
+
+	for colRows.Next() {
+		var tbl, name, dataType, nullableStr, colKey sql.NullString
+		if scanErr := colRows.Scan(&tbl, &name, &dataType, &nullableStr, &colKey); scanErr != nil {
+			continue
+		}
+		upperKey := strings.ToUpper(colKey.String)
+		isPK := upperKey == "PRI"
+		isSingleUnique := upperKey == "UNI" || singleUniqueSet[tbl.String+"."+name.String]
+		rawCols = append(rawCols, erRawColumn{
+			Table:          tbl.String,
+			Name:           name.String,
+			DataType:       dataType.String,
+			IsNullable:     strings.EqualFold(nullableStr.String, "YES"),
+			IsPK:           isPK,
+			IsSingleUnique: isSingleUnique,
+		})
+	}
+	if err := colRows.Err(); err != nil {
+		return nil, err
+	}
+
+	fkQuery := `
+		SELECT
+			CONSTRAINT_NAME,
+			TABLE_NAME,
+			COLUMN_NAME,
+			REFERENCED_TABLE_SCHEMA,
+			REFERENCED_TABLE_NAME,
+			REFERENCED_COLUMN_NAME
+		FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+		WHERE TABLE_SCHEMA = ?
+		  AND REFERENCED_TABLE_NAME IS NOT NULL
+		ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
+	`
+	fkRows, err := db.QueryContext(ctx, fkQuery, dbName)
+	if err != nil {
+		return nil, err
+	}
+	defer fkRows.Close()
+
+	for fkRows.Next() {
+		var f erRawFK
+		var refSchema sql.NullString
+		if scanErr := fkRows.Scan(&f.ConstraintName, &f.FromTable, &f.FromColumn, &refSchema, &f.ToTable, &f.ToColumn); scanErr == nil {
+			if refSchema.Valid && refSchema.String != "" && !strings.EqualFold(refSchema.String, dbName) {
+				f.ToSchema = refSchema.String
+			}
+			rawFKs = append(rawFKs, f)
+		}
+	}
+	if err := fkRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return buildERGraph(eng, dbName, "", rawCols, rawFKs), nil
+}
+
+func decodePGFKAction(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "c":
+		return "CASCADE"
+	case "n":
+		return "SET NULL"
+	case "d":
+		return "SET DEFAULT"
+	case "r":
+		return "RESTRICT"
+	default:
+		return ""
+	}
+}
+

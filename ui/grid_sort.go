@@ -148,7 +148,7 @@ func ApplySortToSQLQuery(baseQuery, sortCol string, dir SortDirection) (string, 
 		return "", false
 	}
 	upperType := strings.ToUpper(stmtType)
-	if upperType != "SELECT" && upperType != "CTE/SELECT" {
+	if upperType != "SELECT" && upperType != "CTE (SELECT)" && upperType != "CTE/SELECT" && upperType != "CTE" {
 		return "", false
 	}
 

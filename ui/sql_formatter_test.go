@@ -187,8 +187,11 @@ func TestFormatSQLQuery_PostgresCastsOperatorsAndDollarQuotes(t *testing.T) {
 			t.Errorf("expected formatted SQL to contain %q, got:\n%s", wantSub, got)
 		}
 	}
-	if second := FormatSQLQuery(got); second != got {
+	if second := formatSQLScript(got); second != got {
 		t.Errorf("Postgres format not idempotent:\nfirst:\n%s\nsecond:\n%s", got, second)
+	}
+	if len(tokenizeSQL("SELECT id::int FROM t;")) == 0 {
+		t.Errorf("expected non-empty token slice from tokenizeSQL")
 	}
 }
 
