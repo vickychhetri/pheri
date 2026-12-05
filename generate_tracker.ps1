@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutputPath = "c:\Users\vicky\Desktop\pj\pheri\pheri_feature_roadmap_tracker.xlsx",
     [string]$CsvPath = "c:\Users\vicky\Desktop\pj\pheri\pheri_feature_roadmap_tracker.csv"
 )
@@ -324,16 +324,16 @@ $tasks = @(
     },
     [PSCustomObject]@{
         ID = "PHERI-24"
-        Status = "To Do"
+        Status = "Done"
         Priority = "P2 - Medium"
         Phase = "Phase 5: Architecture & Diagnostics"
         Category = "Diagnostics"
         Feature = "InnoDB Deadlock & Engine Inspector (:deadlock)"
-        CurrentState = "Users have no visibility into lock conflicts or engine deadlocks"
+        CurrentState = "Interactive async Deadlock & Engine Lock Inspector (:deadlock, :locks, :innodb, :engine, Ctrl+L) for MySQL InnoDB and PostgreSQL pg_locks/pg_blocking_pids"
         ProposedChange = "Parse SHOW ENGINE INNODB STATUS and extract recent deadlock transactions, conflicting locks, and SQL statements"
-        TargetFiles = "ui/tools.go"
+        TargetFiles = "ui/deadlock.go, ui/tools.go, ui/footer.go, ui/input_capture.go, ui/help.go, ui/deadlock_test.go"
         Effort = "2 days"
-        Notes = "Critical for diagnosing production application concurrency issues"
+        Notes = "Shipped with InnoDB status parser, Error 1227 privilege fallback, MySQL live waits, PostgreSQL blocking chains & pg_locks matrix, raw view toggle, and Process Manager handoff (Issue #39)"
     },
     [PSCustomObject]@{
         ID = "PHERI-25"
